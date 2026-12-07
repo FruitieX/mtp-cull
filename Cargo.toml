@@ -44,7 +44,7 @@ winresource = "=0.1.34"
 [target.'cfg(windows)'.dependencies]
 # Both already ship with eframe on Windows; used directly for taskbar progress.
 raw-window-handle = "=0.6.2"
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+windows = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 winmtp = "=0.3.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
