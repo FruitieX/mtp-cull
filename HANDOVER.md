@@ -24,7 +24,8 @@ measurements and their limits. The original design remains in
 | `review_store.rs` | SQLite settings, decisions and comparison resume state |
 | `recent_sources.rs` | Bounded source history and fresh device/path resolution |
 | `import_presets.rs`, `preset_ui.rs` | User configuration file and preset editor/home actions |
-| `quick_import.rs` | Preset device/list/copy state machine using the existing MTP worker |
+| `quick_import.rs` | Preset device/list/copy state machine, progress, speed and ETA for the import view |
+| `taskbar.rs` | Windows taskbar button progress (ITaskbarList3); no-op elsewhere |
 | `image_cache.rs` | Bounded decode pool, prioritized demand and CPU tier eviction |
 | `viewer.rs` | Shared transforms, side-by-side/wipe/blink, GPU cache and ROI |
 | `reel.rs`, `filmstrip.rs` | Transient batch selection, virtualized row/grid, navigation follow and context actions |
@@ -32,6 +33,7 @@ measurements and their limits. The original design remains in
 | `focus.rs`, `bursts.rs` | Native gradient maps and optional capture/similarity groups |
 | `imports.rs`, `safe_copy.rs` | Local import worker and verified no-clobber copies |
 | `mtp_worker/runtime.rs` | Single-device scheduling, generations, progress/cancel |
+| `mtp_worker/indexing.rs` | Multi-folder shot grouping, pairing keys and cache keys shared by both backends |
 | `mtp_worker/staging.rs` | Persistent originals, manifests, hash checks and quota |
 | `mtp_worker/windows.rs`, `linux.rs` | Native backend operations |
 | `performance.rs`, `ui_smoke.rs` | Opt-in benchmark fixtures and native UI exercise |
@@ -179,3 +181,20 @@ altering other customizations.
 
 Native smoke checks cover 2560x1440 and 1024x768, including Settings tabs and the
 welcome screen. See performance documentation for timings and limitations.
+
+## Multiple source folders and pairing (December 2026)
+
+Camera review sessions, presets and `copy -s` accept several folders. Review merges
+them into one session: files pair when their path relative to their own selected
+folder and their pairing key match, so repeated stems in sibling camera folders
+(`100_FUJI`/`101_FUJI`) stay separate while a phone's `DCIM/Camera` and
+`Pictures/Raw` pair. The pairing key comes from the `pairing_pattern` setting
+(regex over the stem; default `^[^.]+`). Asset cache keys use each asset's own
+folder ID and a single-folder session keeps its folder ID as session key, so
+decisions and staging from single-folder sessions survive. Objects reachable from
+overlapping folders are indexed/copied once. Recent camera sources store the extra
+folder paths; presets store `source_paths` and still read legacy `source_path`.
+
+Preset runs show a full-window progress/summary view instead of the home page;
+`Run` keeps the outcome until the user dismisses it. The UI smoke home-only flow
+captures that view with a synthetic run.

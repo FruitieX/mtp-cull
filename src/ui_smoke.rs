@@ -1077,9 +1077,29 @@ impl Smoke {
                 self.step = 32;
             }
             32 => {
+                app.command(Command::Cancel);
+                app.quick_import = Some(crate::quick_import::smoke_sample(false));
+                self.step = 70;
+                self.frames = 0;
+            }
+            70 => {
+                self.capture(ctx, "preset-import-progress");
+                self.step = 71;
+            }
+            71 => {
+                app.quick_import = Some(crate::quick_import::smoke_sample(true));
+                self.step = 72;
+                self.frames = 0;
+            }
+            72 => {
+                self.capture(ctx, "preset-import-complete");
+                self.step = 73;
+            }
+            73 => {
+                app.quick_import = None;
                 std::fs::write(
                     self.root.join("PASS.txt"),
-                    "PASS: no-argument UI launch, home page, import preset editor.\n",
+                    "PASS: no-argument UI launch, home page, import preset editor, preset import progress and summary.\n",
                 )?;
                 self.step = 255;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1352,6 +1372,7 @@ impl Smoke {
                         device_name: "Fujifilm X-T5".into(),
                         folder_id: "smoke-folder".into(),
                         folder_path: "DCIM/100_FUJI".into(),
+                        extra_folder_paths: Vec::new(),
                     },
                 );
                 app.command(Command::Close);

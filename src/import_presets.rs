@@ -12,7 +12,10 @@ use std::path::{Component, Path, PathBuf};
 pub struct ImportPreset {
     pub name: String,
     pub device: String,
-    pub source_path: String,
+    /// Device folders copied recursively; empty means the device root. Older
+    /// files stored a single `source_path` string.
+    #[serde(alias = "source_path", deserialize_with = "one_or_many")]
+    pub source_paths: Vec<String>,
     pub pictures_path: String,
     pub videos_path: String,
     pub raw_path: String,
@@ -22,7 +25,41 @@ pub struct ImportPreset {
     pub keep_going: bool,
 }
 
+fn one_or_many<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(path) => vec![path],
+        OneOrMany::Many(paths) => paths,
+    })
+}
+
 impl ImportPreset {
+    /// Trimmed, non-empty source folders without duplicates.
+    pub fn sources(&self) -> Vec<String> {
+        let mut sources: Vec<String> = Vec::new();
+        for path in &self.source_paths {
+            let path = path.trim();
+            if !path.is_empty() && !sources.iter().any(|known| known == path) {
+                sources.push(path.to_owned());
+            }
+        }
+        sources
+    }
+
+    /// Drop blank lines left over from editing before the preset is stored.
+    pub fn normalized(mut self) -> Self {
+        self.name = self.name.trim().into();
+        self.source_paths = self.sources();
+        self
+    }
+
     pub fn args(&self, today: NaiveDate) -> Result<CopyArgs> {
         if self.name.trim().is_empty() {
             bail!("Give the preset a name");
@@ -55,7 +92,7 @@ impl ImportPreset {
         };
         Ok(CopyArgs {
             device: optional(&self.device),
-            source_path: optional(&self.source_path),
+            source_paths: self.sources(),
             date: Some(date),
             pictures_path: self.pictures_path.trim().into(),
             videos_path: self.videos_path.trim().into(),
@@ -73,10 +110,9 @@ impl ImportPreset {
             } else {
                 &self.device
             },
-            if self.source_path.trim().is_empty() {
-                "Device root"
-            } else {
-                &self.source_path
+            match self.sources() {
+                sources if sources.is_empty() => "Device root".to_owned(),
+                sources => sources.join(" + "),
             },
             self.pictures_path,
             self.videos_path,
@@ -149,7 +185,7 @@ mod tests {
         ImportPreset {
             name: "Phone backup".into(),
             device: "Phone".into(),
-            source_path: "DCIM/Camera".into(),
+            source_paths: vec!["DCIM/Camera".into()],
             pictures_path: "photos".into(),
             videos_path: "videos".into(),
             raw_path: "raw".into(),
@@ -174,6 +210,39 @@ mod tests {
         assert!(load(&path).is_err());
         assert!(save(&path, &entries).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "{broken");
+    }
+    #[test]
+    fn legacy_single_source_loads_and_multiple_sources_round_trip() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("import-presets.json");
+        std::fs::write(
+            &path,
+            r#"{"presets":[{"name":"Old","source_path":"DCIM/Camera","pictures_path":"p","videos_path":"v","raw_path":"r"},{"name":"Root","source_path":"","pictures_path":"p","videos_path":"v","raw_path":"r"}]}"#,
+        )
+        .unwrap();
+        let mut presets = load(&path).unwrap();
+        assert_eq!(presets[0].sources(), ["DCIM/Camera"]);
+        assert!(presets[1].sources().is_empty());
+        presets[0].source_paths.extend([
+            " Pictures/Raw ".into(),
+            String::new(),
+            "DCIM/Camera".into(),
+        ]);
+        assert_eq!(
+            presets[0].args(NaiveDate::default()).unwrap().source_paths,
+            ["DCIM/Camera", "Pictures/Raw"]
+        );
+        presets[0] = presets[0].clone().normalized();
+        save(&path, &presets).unwrap();
+        assert_eq!(
+            load(&path).unwrap()[0].source_paths,
+            ["DCIM/Camera", "Pictures/Raw"]
+        );
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"source_path\"")
+        );
     }
     #[test]
     fn today_is_resolved_per_run_and_invalid_dates_destinations_and_albums_are_rejected() {

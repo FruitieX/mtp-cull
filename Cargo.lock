@@ -2328,6 +2328,8 @@ dependencies = [
  "kamadak-exif",
  "log",
  "mtp-rs",
+ "raw-window-handle",
+ "regex",
  "rfd",
  "rusqlite",
  "serde",
@@ -2336,6 +2338,7 @@ dependencies = [
  "tempfile",
  "trash",
  "turbojpeg",
+ "windows 0.62.2",
  "winmtp",
  "winresource",
 ]

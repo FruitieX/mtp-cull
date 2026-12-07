@@ -45,6 +45,45 @@ pub fn classify_media_name(name: &str) -> Option<(String, MtpMediaKind)> {
     Some((stem.to_owned(), kind))
 }
 
+/// Default pairing pattern: the file name up to its first dot. It pairs
+/// `IMG_0001.JPG`/`IMG_0001.DNG` as well as suffixed names such as
+/// `PXL_1.RAW-01.COVER.jpg`/`PXL_1.RAW-02.ORIGINAL.dng`.
+pub const DEFAULT_PAIRING_PATTERN: &str = r"^[^.]+";
+
+/// Derives the key that groups JPEG, RAW and video companions into one shot.
+///
+/// The pattern is a regular expression applied to the file name without its
+/// final extension. The first capture group is the key when the pattern has
+/// one, otherwise the whole match. Names the pattern does not match, or that
+/// produce an empty key, keep their exact stem. An empty pattern pairs exact
+/// stems only.
+#[derive(Clone, Debug, Default)]
+pub struct PairingRule(Option<regex::Regex>);
+
+impl PairingRule {
+    pub fn new(pattern: &str) -> Result<Self> {
+        let pattern = pattern.trim();
+        if pattern.is_empty() {
+            return Ok(Self(None));
+        }
+        regex::Regex::new(pattern)
+            .map(|regex| Self(Some(regex)))
+            .map_err(|error| eyre!("Invalid pairing pattern: {error}"))
+    }
+
+    pub fn key<'a>(&self, stem: &'a str) -> &'a str {
+        let Some(regex) = &self.0 else {
+            return stem;
+        };
+        regex
+            .captures(stem)
+            .and_then(|captures| captures.get(1).or_else(|| captures.get(0)))
+            .map(|found| found.as_str())
+            .filter(|key| !key.is_empty())
+            .unwrap_or(stem)
+    }
+}
+
 pub(crate) fn normalize_source_path(path: &str) -> Result<PathBuf> {
     let normalized = path.trim_start_matches(['/', '\\']);
     let path = PathBuf::from(normalized);
@@ -128,7 +167,10 @@ fn single_path_component(value: &str, description: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImportPaths, MtpMediaKind, classify_media_name, plan_import};
+    use super::{
+        DEFAULT_PAIRING_PATTERN, ImportPaths, MtpMediaKind, PairingRule, classify_media_name,
+        plan_import,
+    };
     use crate::mtp_worker::{RemoteAsset, RemoteShot};
     use chrono::NaiveDate;
     use std::path::PathBuf;
@@ -176,6 +218,30 @@ mod tests {
             Some(("clip".to_owned(), MtpMediaKind::Video))
         );
         assert_eq!(classify_media_name("preview.png"), None);
+    }
+
+    #[test]
+    fn default_pairing_strips_suffixes_after_the_first_dot() {
+        let rule = PairingRule::new(DEFAULT_PAIRING_PATTERN).unwrap();
+        assert_eq!(rule.key("DSCF0001"), "DSCF0001");
+        assert_eq!(
+            rule.key("PXL_20261207_094048233.RAW-01.COVER"),
+            "PXL_20261207_094048233"
+        );
+        assert_eq!(
+            rule.key("PXL_20261207_094048233.RAW-02.ORIGINAL"),
+            "PXL_20261207_094048233"
+        );
+    }
+
+    #[test]
+    fn custom_pairing_uses_the_first_capture_and_falls_back_to_the_stem() {
+        let rule = PairingRule::new(r"^(IMG_\d+)(_RAW)?$").unwrap();
+        assert_eq!(rule.key("IMG_0001_RAW"), "IMG_0001");
+        assert_eq!(rule.key("IMG_0001"), "IMG_0001");
+        assert_eq!(rule.key("clip"), "clip");
+        assert_eq!(PairingRule::new("").unwrap().key("a.b"), "a.b");
+        assert!(PairingRule::new("(").is_err());
     }
 
     #[test]

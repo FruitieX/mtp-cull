@@ -1,4 +1,6 @@
-use super::{ImportPaths, MtpDevice, MtpEvent, MtpRequest, RemoteSession, SourceFolder};
+use super::{
+    ImportPaths, MtpDevice, MtpEvent, MtpRequest, PairingRule, RemoteSession, SourceFolder,
+};
 use color_eyre::eyre::{Result, eyre};
 use std::collections::HashSet;
 use std::sync::{
@@ -11,11 +13,16 @@ use std::thread::JoinHandle;
 pub(super) trait Backend {
     fn devices(&mut self) -> Result<Vec<MtpDevice>>;
     fn folders(&mut self, id: &str) -> Result<Vec<SourceFolder>>;
-    fn start(&mut self, device: String, folder: String) -> Result<RemoteSession>;
+    fn start(
+        &mut self,
+        device: String,
+        folders: Vec<String>,
+        pairing: PairingRule,
+    ) -> Result<RemoteSession>;
     fn session(&self) -> Option<&RemoteSession>;
     fn check_space(&self, next: u64, limit: u64) -> Result<()> {
         let session = self.session().ok_or_else(|| eyre!("no camera session"))?;
-        let active = super::staging::directory(&session.device_id, &session.source_folder_id)?;
+        let active = super::staging::directory(&session.device_id, &session.folder_key())?;
         super::staging::maintain(&active, next, limit)
     }
     fn preview(
@@ -34,7 +41,7 @@ pub(super) trait Backend {
     fn files(
         &mut self,
         _device: &str,
-        _path: Option<&str>,
+        _paths: &[String],
         _events: &mut super::EventSink<'_>,
         _cancel: &AtomicBool,
     ) -> Result<Vec<super::MtpFileInfo>> {
@@ -50,6 +57,20 @@ pub(super) trait Backend {
         Err(eyre!("CLI copying unsupported"))
     }
     fn close(&mut self);
+}
+fn start_session<B: Backend + ?Sized>(
+    backend: &mut B,
+    device: String,
+    mut folders: Vec<String>,
+    pairing_pattern: &str,
+) -> Result<RemoteSession> {
+    let mut seen = HashSet::new();
+    folders.retain(|folder| seen.insert(folder.clone()));
+    if folders.is_empty() {
+        return Err(eyre!("choose at least one camera folder"));
+    }
+    let pairing = PairingRule::new(pairing_pattern)?;
+    backend.start(device, folders, pairing)
 }
 struct Request {
     generation: u64,
@@ -223,15 +244,15 @@ fn run<B: Backend>(
                 ),
                 MtpRequest::StartSession {
                     device_id,
-                    source_folder_id,
+                    source_folder_ids,
+                    pairing_pattern,
                 } => {
                     failed.clear();
                     priorities.clear();
                     paused = false;
                     (
                         "start review",
-                        backend
-                            .start(device_id, source_folder_id)
+                        start_session(&mut backend, device_id, source_folder_ids, &pairing_pattern)
                             .map(|s| Some(MtpEvent::SessionScanned(s))),
                     )
                 }
@@ -272,17 +293,12 @@ fn run<B: Backend>(
                             .map(Some),
                     )
                 }
-                MtpRequest::ListFiles { device_id, path } => {
+                MtpRequest::ListFiles { device_id, paths } => {
                     paused = true;
                     (
                         "list files",
                         backend
-                            .files(
-                                &device_id,
-                                path.as_deref(),
-                                &mut |event| send(event),
-                                &cancel,
-                            )
+                            .files(&device_id, &paths, &mut |event| send(event), &cancel)
                             .map(|files| Some(MtpEvent::FilesListed(files))),
                     )
                 }
@@ -442,7 +458,12 @@ mod tests {
         fn folders(&mut self, _: &str) -> Result<Vec<SourceFolder>> {
             Ok(Vec::new())
         }
-        fn start(&mut self, device: String, folder: String) -> Result<RemoteSession> {
+        fn start(
+            &mut self,
+            device: String,
+            folders: Vec<String>,
+            _: PairingRule,
+        ) -> Result<RemoteSession> {
             let shots = (0..3)
                 .map(|i| {
                     let id = i.to_string();
@@ -465,7 +486,7 @@ mod tests {
                 .collect();
             let session = RemoteSession {
                 device_id: device,
-                source_folder_id: folder,
+                source_folder_ids: folders,
                 shots,
             };
             self.session = Some(session.clone());
@@ -518,12 +539,12 @@ mod tests {
         fn files(
             &mut self,
             device: &str,
-            path: Option<&str>,
+            paths: &[String],
             events: &mut super::super::EventSink<'_>,
             cancel: &AtomicBool,
         ) -> Result<Vec<super::super::MtpFileInfo>> {
             assert_eq!(device, "camera");
-            assert_eq!(path, Some("DCIM"));
+            assert_eq!(paths, ["DCIM"]);
             super::super::send_progress(events, cancel, "list files", 1, None, "DCIM/photo.jpg")?;
             Ok(vec![super::super::MtpFileInfo {
                 object_id: "photo".into(),
@@ -583,7 +604,7 @@ mod tests {
         worker
             .send(MtpRequest::ListFiles {
                 device_id: "camera".into(),
-                path: Some("DCIM".into()),
+                paths: vec!["DCIM".into()],
             })
             .unwrap();
         assert!(matches!(
@@ -623,12 +644,12 @@ mod tests {
     #[test]
     fn preset_workflow_uses_worker_copy_with_retry_and_no_staging() {
         use crate::import_presets::ImportPreset;
-        use crate::quick_import::{Action, Run};
+        use crate::quick_import::{Action, Outcome, Run};
         let directory = tempfile::tempdir().unwrap();
         let preset = ImportPreset {
             name: "Backup".into(),
             device: "Camera".into(),
-            source_path: "DCIM".into(),
+            source_paths: vec!["DCIM".into()],
             pictures_path: directory.path().display().to_string(),
             videos_path: directory.path().display().to_string(),
             raw_path: directory.path().display().to_string(),
@@ -650,7 +671,10 @@ mod tests {
                 match run.event(&event).unwrap() {
                     Action::None => {}
                     Action::Request(request) => worker.send(request).unwrap(),
-                    Action::Finished(result) => {
+                    Action::Finished => {
+                        let Some(Outcome::Finished(result)) = &run.outcome else {
+                            panic!("finished without a result")
+                        };
                         assert_eq!(result.copied_files, usize::from(!retry));
                         assert_eq!(result.skipped_files, usize::from(retry));
                         assert!(result.errors.is_empty());
@@ -717,7 +741,8 @@ mod tests {
         worker
             .send(MtpRequest::StartSession {
                 device_id: "camera".into(),
-                source_folder_id: "folder".into(),
+                source_folder_ids: vec!["folder".into()],
+                pairing_pattern: String::new(),
             })
             .unwrap();
         worker

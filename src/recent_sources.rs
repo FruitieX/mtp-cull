@@ -15,7 +15,14 @@ pub enum RecentSource {
         device_name: String,
         folder_id: String,
         folder_path: String,
+        /// Further folders merged into the same review, e.g. a separate RAW folder.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        extra_folder_paths: Vec<String>,
     },
+}
+
+fn folder_label(path: &str) -> &str {
+    if path.is_empty() { "Device root" } else { path }
 }
 
 impl RecentSource {
@@ -27,19 +34,8 @@ impl RecentSource {
                     .unwrap_or(root.as_os_str())
                     .to_string_lossy()
             ),
-            Self::Camera {
-                device_name,
-                folder_path,
-                ..
-            } => {
-                format!(
-                    "{device_name}: {}",
-                    if folder_path.is_empty() {
-                        "Device root"
-                    } else {
-                        folder_path
-                    }
-                )
+            Self::Camera { device_name, .. } => {
+                format!("{device_name}: {}", self.folder_paths().join(" + "))
             }
         }
     }
@@ -53,19 +49,8 @@ impl RecentSource {
                     .map(|path| format!("\nRAW: {}", path.display()))
                     .unwrap_or_default()
             ),
-            Self::Camera {
-                device_name,
-                folder_path,
-                ..
-            } => {
-                format!(
-                    "{device_name}\n{}",
-                    if folder_path.is_empty() {
-                        "Device root"
-                    } else {
-                        folder_path
-                    }
-                )
+            Self::Camera { device_name, .. } => {
+                format!("{device_name}\n{}", self.folder_paths().join("\n"))
             }
         }
     }
@@ -88,14 +73,56 @@ impl RecentSource {
         matches.next().is_none().then_some(device)
     }
 
-    /// Resolve the remembered path against today's listing, never reuse a stale object ID.
-    pub fn folder<'a>(&self, folders: &'a [SourceFolder]) -> Option<&'a SourceFolder> {
-        let Self::Camera { folder_path, .. } = self else {
+    /// Human-readable folder paths, primary folder first.
+    pub fn folder_paths(&self) -> Vec<&str> {
+        match self {
+            Self::Local { .. } => Vec::new(),
+            Self::Camera {
+                folder_path,
+                extra_folder_paths,
+                ..
+            } => std::iter::once(folder_path)
+                .chain(extra_folder_paths)
+                .map(|path| folder_label(path))
+                .collect(),
+        }
+    }
+
+    /// Resolve every remembered path against today's listing, never reusing a
+    /// stale object ID. Fails unless each path matches exactly one folder.
+    pub fn folders<'a>(&self, folders: &'a [SourceFolder]) -> Option<Vec<&'a SourceFolder>> {
+        let Self::Camera {
+            folder_path,
+            extra_folder_paths,
+            ..
+        } = self
+        else {
             return None;
         };
-        let mut matches = folders.iter().filter(|folder| folder.path == *folder_path);
-        let folder = matches.next()?;
-        matches.next().is_none().then_some(folder)
+        std::iter::once(folder_path)
+            .chain(extra_folder_paths)
+            .map(|path| {
+                let mut matches = folders.iter().filter(|folder| folder.path == *path);
+                let folder = matches.next()?;
+                matches.next().is_none().then_some(folder)
+            })
+            .collect()
+    }
+
+    /// Source paths for an import preset (folders separated by newlines).
+    pub fn preset_source(&self) -> Option<(String, Vec<String>)> {
+        let Self::Camera {
+            device_name,
+            folder_path,
+            extra_folder_paths,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let mut paths = vec![folder_path.clone()];
+        paths.extend(extra_folder_paths.iter().cloned());
+        Some((device_name.clone(), paths))
     }
 }
 
@@ -105,15 +132,10 @@ pub fn remember(history: &mut Vec<RecentSource>, source: RecentSource) {
         (
             RecentSource::Camera {
                 device_id: old_device,
-                folder_path: old_path,
                 ..
             },
-            RecentSource::Camera {
-                device_id,
-                folder_path,
-                ..
-            },
-        ) => old_device != device_id || old_path != folder_path,
+            RecentSource::Camera { device_id, .. },
+        ) => old_device != device_id || previous.folder_paths() != source.folder_paths(),
         _ => true,
     });
     history.insert(0, source);
@@ -130,6 +152,7 @@ mod tests {
             device_name: "X-T5".into(),
             folder_id: "old-folder".into(),
             folder_path: "DCIM/100_FUJI".into(),
+            extra_folder_paths: Vec::new(),
         }
     }
 
@@ -186,16 +209,51 @@ mod tests {
             name: "Other".into(),
             path: "DCIM/OTHER".into(),
         };
-        assert!(recent.folder(std::slice::from_ref(&wrong)).is_none());
+        assert!(recent.folders(std::slice::from_ref(&wrong)).is_none());
         let folder = SourceFolder {
             id: "new-folder".into(),
             name: "100_FUJI".into(),
             path: "DCIM/100_FUJI".into(),
         };
         assert_eq!(
-            recent.folder(std::slice::from_ref(&folder)).unwrap().id,
+            recent.folders(std::slice::from_ref(&folder)).unwrap()[0].id,
             "new-folder"
         );
-        assert!(recent.folder(&[folder.clone(), folder]).is_none());
+        assert!(recent.folders(&[folder.clone(), folder.clone()]).is_none());
+        let RecentSource::Camera {
+            device_id,
+            device_name,
+            folder_id,
+            folder_path,
+            ..
+        } = recent.clone()
+        else {
+            unreachable!()
+        };
+        let combined = RecentSource::Camera {
+            device_id,
+            device_name,
+            folder_id,
+            folder_path,
+            extra_folder_paths: vec!["Pictures/Raw".into()],
+        };
+        // Every remembered folder must still resolve.
+        assert!(combined.folders(std::slice::from_ref(&folder)).is_none());
+        let raw = SourceFolder {
+            id: "raw".into(),
+            name: "Raw".into(),
+            path: "Pictures/Raw".into(),
+        };
+        let listing = [raw, folder];
+        let resolved = combined.folders(&listing).unwrap();
+        assert_eq!(resolved[0].id, "new-folder");
+        assert_eq!(resolved[1].id, "raw");
+        assert_eq!(combined.label(), "X-T5: DCIM/100_FUJI + Pictures/Raw");
+        // A combined source is remembered separately from its primary folder.
+        let mut history = vec![recent.clone()];
+        remember(&mut history, combined.clone());
+        assert_eq!(history.len(), 2);
+        remember(&mut history, combined);
+        assert_eq!(history.len(), 2);
     }
 }

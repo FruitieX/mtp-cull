@@ -136,7 +136,7 @@ mod tests {
         for name in ["a.JPG", "a.RAF", "b.JPG", "b.RAF", "clip.MOV"] {
             std::fs::write(source.path().join(name), name.as_bytes()).unwrap();
         }
-        let mut session = scan_local(source.path().to_owned(), None).unwrap();
+        let mut session = scan_local(source.path().to_owned(), None, &Default::default()).unwrap();
         let index = session.shots.iter().position(|s| s.name == "a").unwrap();
         History::default().apply(
             &mut session,

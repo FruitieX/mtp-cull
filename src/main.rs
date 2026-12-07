@@ -32,6 +32,7 @@ mod review;
 mod review_commands;
 mod review_store;
 mod safe_copy;
+mod taskbar;
 mod theme;
 mod transfer_progress;
 #[path = "app.rs"]

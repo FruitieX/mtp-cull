@@ -1,7 +1,9 @@
 use crate::image_cache::{ImageCache, Key};
 use crate::import_presets::{self, ImportPreset};
 use crate::imports::{ImportOperation, ImportUpdate};
-use crate::mtp_worker::{ImportPaths, MtpDevice, MtpEvent, MtpRequest, MtpWorker, SourceFolder};
+use crate::mtp_worker::{
+    ImportPaths, MtpDevice, MtpEvent, MtpRequest, MtpWorker, PairingRule, SourceFolder,
+};
 use crate::quick_import;
 use crate::recent_sources::{self, RecentSource};
 use crate::reel::Position;
@@ -63,15 +65,25 @@ pub fn init(args: &crate::cli::UiArgs) -> Result<()> {
             if let Some((root, raw)) = initial {
                 let (sender, receiver) = mpsc::channel();
                 app.loader = Some(receiver);
+                let pattern = app.settings.pairing_pattern.clone();
                 std::thread::spawn(move || {
-                    let _ =
-                        sender.send(review::scan_local(root, raw).map_err(|e| format!("{e:#}")));
+                    let _ = sender.send(scan_local(root, raw, &pattern));
                 });
             }
             Ok(Box::new(app))
         }),
     )?;
     Ok(())
+}
+
+fn scan_local(
+    root: PathBuf,
+    raw: Option<PathBuf>,
+    pairing_pattern: &str,
+) -> std::result::Result<Session, String> {
+    PairingRule::new(pairing_pattern)
+        .and_then(|rule| review::scan_local(root, raw, &rule))
+        .map_err(|e| format!("{e:#}"))
 }
 
 #[path = "filmstrip.rs"]
@@ -119,7 +131,8 @@ struct App {
     devices: Vec<MtpDevice>,
     folders: Vec<SourceFolder>,
     device: Option<String>,
-    folder: Option<String>,
+    /// Camera folders chosen for review, in selection order.
+    selected_folders: Vec<String>,
     mtp_pending: HashSet<String>,
     preview_failures: HashSet<String>,
     staging_request: Option<(Vec<String>, bool, u64)>,
@@ -137,6 +150,7 @@ struct App {
     preset_edit: Option<(Option<usize>, ImportPreset)>,
     preset_error: Option<String>,
     quick_import: Option<quick_import::Run>,
+    taskbar: crate::taskbar::Taskbar,
     settings_open: bool,
     settings_tab: u8,
     import_open: bool,
@@ -208,7 +222,7 @@ impl App {
             devices: Vec::new(),
             folders: Vec::new(),
             device: None,
-            folder: None,
+            selected_folders: Vec::new(),
             mtp_pending: HashSet::new(),
             preview_failures: HashSet::new(),
             staging_request: None,
@@ -226,6 +240,7 @@ impl App {
             preset_edit: None,
             preset_error,
             quick_import: None,
+            taskbar: Default::default(),
             settings_open: false,
             settings_tab: 0,
             import_open: false,
@@ -823,11 +838,15 @@ impl App {
                 }
             }
             Command::Cancel => {
-                if self.quick_import.take().is_some() {
-                    self.send(MtpRequest::CloseSession);
-                    self.camera_busy = false;
-                    self.message =
-                        Some("Import cancelled; completed destination files are preserved".into());
+                if let Some(run) = &mut self.quick_import {
+                    if run.running() {
+                        run.stop(quick_import::Outcome::Cancelled);
+                        self.send(MtpRequest::CloseSession);
+                        self.camera_busy = false;
+                    } else if !self.presets_open {
+                        // Escape on the summary returns to the home screen.
+                        self.quick_import = None;
+                    }
                 }
                 let modal = self.settings_open
                     || self.presets_open
@@ -864,8 +883,35 @@ impl App {
         {
             self.error = Some(error.to_string());
             self.camera_busy = false;
-            self.quick_import = None;
+            if let Some(run) = &mut self.quick_import {
+                run.stop(quick_import::Outcome::Failed(error.to_string()));
+            }
         }
+    }
+    /// Long copies remain visible on the taskbar button while the window is
+    /// in the background.
+    fn taskbar_progress(&self) -> crate::taskbar::Progress {
+        use crate::taskbar::Progress;
+        if let Some(run) = &self.quick_import {
+            return match &run.outcome {
+                None if run.phase == quick_import::Phase::Copying => {
+                    Progress::Normal(run.fraction())
+                }
+                None => Progress::Indeterminate,
+                Some(quick_import::Outcome::Failed(_)) => Progress::Error(1.0),
+                Some(quick_import::Outcome::Finished(result)) if !result.errors.is_empty() => {
+                    Progress::Error(1.0)
+                }
+                Some(_) => Progress::None,
+            };
+        }
+        if let Some(import) = &self.import {
+            return Progress::Normal(import.progress);
+        }
+        if self.camera_busy && self.session.is_some() {
+            return Progress::Normal(self.camera_progress);
+        }
+        Progress::None
     }
     fn can_run_preset(&self) -> bool {
         self.can_open_source() && self.session.is_none()
@@ -897,8 +943,10 @@ impl App {
         self.staging_active = false;
         self.camera_busy = true;
         self.camera_progress = 0.0;
-        self.message = Some(format!("{}: looking for device...", run.name));
+        self.message = None;
         self.error = None;
+        self.presets_open = false;
+        self.preset_edit = None;
         self.quick_import = Some(run);
         self.send(MtpRequest::ListDevices);
     }
@@ -908,45 +956,13 @@ impl App {
         };
         match run.event(event) {
             Ok(quick_import::Action::None) => {}
-            Ok(quick_import::Action::Request(request)) => {
-                self.camera_progress = 0.0;
-                self.message = Some(format!(
-                    "{}: {}...",
-                    run.name,
-                    if matches!(request, MtpRequest::ListFiles { .. }) {
-                        "listing files"
-                    } else {
-                        "copying files"
-                    }
-                ));
-                self.send(request);
-            }
-            Ok(quick_import::Action::Finished(result)) => {
-                let name = run.name.clone();
-                self.quick_import = None;
+            Ok(quick_import::Action::Request(request)) => self.send(request),
+            Ok(quick_import::Action::Finished) => {
                 self.camera_busy = false;
-                self.message = Some(format!(
-                    "{name}: copied {} files; {} already present; {} failed",
-                    result.copied_files,
-                    result.skipped_files,
-                    result.errors.len()
-                ));
-                if !result.errors.is_empty() {
-                    self.error = Some(
-                        result
-                            .errors
-                            .iter()
-                            .map(|error| format!("{}: {}", error.source_path, error.message))
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    );
-                }
                 self.send(MtpRequest::CloseSession);
             }
             Err(error) => {
-                self.error = Some(format!("{error:#}"));
-                self.message = Some("Could not start preset import".into());
-                self.quick_import = None;
+                run.stop(quick_import::Outcome::Failed(format!("{error:#}")));
                 self.camera_busy = false;
                 self.send(MtpRequest::CloseSession);
             }
@@ -959,6 +975,7 @@ impl App {
         if !self.can_open_source() {
             return;
         }
+        self.quick_import = None;
         self.save();
         self.send(MtpRequest::CloseSession);
         self.camera_picker = false;
@@ -968,8 +985,9 @@ impl App {
         self.error = None;
         let (sender, receiver) = mpsc::channel();
         self.loader = Some(receiver);
+        let pattern = self.settings.pairing_pattern.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(review::scan_local(root, raw).map_err(|e| format!("{e:#}")));
+            let _ = sender.send(scan_local(root, raw, &pattern));
         });
     }
     fn open_recent(&mut self, source: RecentSource) {
@@ -982,6 +1000,7 @@ impl App {
         if !self.can_open_source() {
             return;
         }
+        self.quick_import = None;
         if self.worker.is_none() {
             match MtpWorker::spawn() {
                 Ok(worker) => self.worker = Some(worker),
@@ -994,7 +1013,7 @@ impl App {
         self.devices.clear();
         self.folders.clear();
         self.device = None;
-        self.folder = None;
+        self.selected_folders.clear();
         self.pending_camera = recent;
         self.camera_picker = true;
         self.camera_busy = true;
@@ -1005,7 +1024,7 @@ impl App {
     }
     fn select_camera(&mut self, device_id: String) {
         self.device = Some(device_id.clone());
-        self.folder = None;
+        self.selected_folders.clear();
         self.folders.clear();
         self.camera_busy = true;
         self.camera_progress = 0.0;
@@ -1016,14 +1035,14 @@ impl App {
         if self.camera_busy {
             return;
         }
-        let (Some(device_id), Some(source_folder_id)) = (self.device.clone(), self.folder.clone())
-        else {
+        let Some(device_id) = self.device.clone() else {
             return;
         };
-        if !self
-            .folders
-            .iter()
-            .any(|folder| folder.id == source_folder_id)
+        let source_folder_ids = self.selected_folders.clone();
+        if source_folder_ids.is_empty()
+            || !source_folder_ids
+                .iter()
+                .all(|id| self.folders.iter().any(|folder| folder.id == *id))
         {
             return;
         }
@@ -1034,7 +1053,8 @@ impl App {
         self.message = Some("Indexing camera...".into());
         self.send(MtpRequest::StartSession {
             device_id,
-            source_folder_id,
+            source_folder_ids,
+            pairing_pattern: self.settings.pairing_pattern.clone(),
         });
     }
     fn remember_source(&mut self, source: &Source) {
@@ -1043,20 +1063,30 @@ impl App {
                 root: root.clone(),
                 raw: raw.clone(),
             },
-            Source::Mtp { device, folder } => {
+            Source::Mtp { device, folders } => {
                 let Some(device) = self.devices.iter().find(|item| item.id == *device) else {
                     return;
                 };
-                let Some(folder) = self.folders.iter().find(|item| item.id == *folder) else {
+                let Some(chosen) = folders
+                    .iter()
+                    .map(|id| self.folders.iter().find(|item| item.id == *id))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return;
+                };
+                let Some((primary, extra)) = chosen.split_first() else {
                     return;
                 };
                 if let Some((previous, _)) = self.pending_camera.take()
                     && previous
                         .device(&self.devices)
                         .is_some_and(|item| item.id == device.id)
-                    && previous
-                        .folder(&self.folders)
-                        .is_some_and(|item| item.id == folder.id)
+                    && previous.folders(&self.folders).is_some_and(|resolved| {
+                        resolved
+                            .iter()
+                            .map(|f| &f.id)
+                            .eq(chosen.iter().map(|f| &f.id))
+                    })
                 {
                     self.settings
                         .recent_sources
@@ -1065,8 +1095,9 @@ impl App {
                 RecentSource::Camera {
                     device_id: device.id.clone(),
                     device_name: device.name.clone(),
-                    folder_id: folder.id.clone(),
-                    folder_path: folder.path.clone(),
+                    folder_id: primary.id.clone(),
+                    folder_path: primary.path.clone(),
+                    extra_folder_paths: extra.iter().map(|f| f.path.clone()).collect(),
                 }
             }
         };
@@ -1163,10 +1194,14 @@ impl App {
                         self.folders = folders;
                         self.camera_busy = false;
                         if let Some((source, auto_start)) = &self.pending_camera {
-                            if let Some(folder) = source.folder(&self.folders) {
-                                self.folder = Some(folder.id.clone());
-                                self.message =
-                                    Some("Previously used camera folder selected.".into());
+                            if let Some(folders) = source.folders(&self.folders) {
+                                self.selected_folders =
+                                    folders.iter().map(|folder| folder.id.clone()).collect();
+                                self.message = Some(if folders.len() > 1 {
+                                    "Previously used camera folders selected.".into()
+                                } else {
+                                    "Previously used camera folder selected.".into()
+                                });
                                 if *auto_start {
                                     self.start_camera_review();
                                 }
@@ -1216,15 +1251,15 @@ impl App {
                     ));
                 }
                 MtpEvent::Error { operation, message } => {
-                    if self.quick_import.take().is_some() {
-                        self.send(MtpRequest::CloseSession);
-                        self.message = Some(
-                            "Preset import failed; completed destination files are preserved"
-                                .into(),
-                        );
-                    }
                     self.camera_busy = false;
-                    self.error = Some(format!("{operation}: {message}"));
+                    if let Some(run) = self.quick_import.as_mut().filter(|run| run.running()) {
+                        run.stop(quick_import::Outcome::Failed(format!(
+                            "{operation}: {message}"
+                        )));
+                        self.send(MtpRequest::CloseSession);
+                    } else {
+                        self.error = Some(format!("{operation}: {message}"));
+                    }
                 }
                 MtpEvent::Progress {
                     operation,
@@ -1919,7 +1954,7 @@ impl App {
         }
         let progress = if let Some(import) = &self.import {
             Some((import.progress, import.text.clone()))
-        } else if self.camera_busy {
+        } else if self.camera_busy && self.quick_import.is_none() {
             Some((
                 self.camera_progress,
                 self.message
@@ -1976,17 +2011,28 @@ impl App {
                                     .unwrap_or_default()
                             ),
                         ),
-                        Source::Mtp { device, folder } => {
+                        Source::Mtp { device, folders } => {
                             let name = self
                                 .devices
                                 .iter()
                                 .find(|d| d.id == *device)
                                 .map_or("Camera", |d| d.name.as_str());
-                            let path = self
-                                .folders
+                            let path = folders
                                 .iter()
-                                .find(|f| f.id == *folder)
-                                .map_or("Selected folder", |f| f.path.as_str());
+                                .map(|id| {
+                                    self.folders.iter().find(|f| f.id == *id).map_or(
+                                        "Selected folder",
+                                        |f| {
+                                            if f.path.is_empty() {
+                                                "Device root"
+                                            } else {
+                                                f.path.as_str()
+                                            }
+                                        },
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" + ");
                             (name.into(), format!("{name} · {path}"))
                         }
                     });
@@ -2050,6 +2096,18 @@ impl App {
                                     ui.label(egui::RichText::new("When enabled, Keep is blue, Reject orange and Unreviewed gray. Editing selection uses white outlines. Labels and decision icons remain visible.").small().color(theme::MUTED));
                                     ui.separator();
                                     ui.checkbox(&mut self.draft_settings.link_raw, "Link JPEG selections to matching RAW files");
+                                    ui.horizontal(|ui| {
+                                        ui.label("Pairing pattern").on_hover_text("Regular expression applied to each file name without its extension. Files with the same match (or first capture group) and relative folder form one shot. Empty: exact names only.");
+                                        ui.add(egui::TextEdit::singleline(&mut self.draft_settings.pairing_pattern).font(egui::TextStyle::Monospace).desired_width(160.0));
+                                        if self.draft_settings.pairing_pattern != crate::mtp_worker::DEFAULT_PAIRING_PATTERN && ui.small_button("Default").clicked() {
+                                            self.draft_settings.pairing_pattern = crate::mtp_worker::DEFAULT_PAIRING_PATTERN.into();
+                                        }
+                                    });
+                                    let example = PairingRule::new(&self.draft_settings.pairing_pattern).map(|rule| rule.key("PXL_20261207_094048233.RAW-01.COVER").to_owned());
+                                    ui.label(egui::RichText::new(match &example {
+                                        Ok(key) => format!("Example: PXL_20261207_094048233.RAW-01.COVER.jpg pairs as \"{key}\". The default ignores everything after the first dot. Applies the next time a source is opened."),
+                                        Err(error) => error.to_string(),
+                                    }).small().color(if example.is_ok() { theme::MUTED } else { theme::REJECT }));
                                     ui.label(egui::RichText::new("Independent RAW choices return when linking is turned off.").small().color(theme::MUTED));
                                     ui.checkbox(&mut self.draft_settings.include_videos, "Include videos in import");
                                     ui.checkbox(&mut self.draft_settings.auto_advance, "Advance after deciding candidate B");
@@ -2117,7 +2175,9 @@ impl App {
                             }
                         });
                     ui.separator();
-                    let validation = review_commands::validate(&self.draft_settings.bindings);
+                    let validation = review_commands::validate(&self.draft_settings.bindings).and_then(|()| {
+                        PairingRule::new(&self.draft_settings.pairing_pattern).map(|_| ()).map_err(|error| error.to_string())
+                    });
                     if let Err(error) = &validation { ui.colored_label(theme::REJECT, error); }
                     ui.horizontal(|ui| {
                         if ui.add_enabled(validation.is_ok(), egui::Button::new(egui::RichText::new("Save changes").color(theme::BACKGROUND).strong()).fill(theme::ACCENT)).clicked() {
@@ -2264,6 +2324,16 @@ impl App {
                     }
                 }
                 ui.separator();
+                if !self.folders.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "Ctrl-click to add more folders, such as a camera app's separate RAW folder. Files pair across folders by name.",
+                        )
+                        .small()
+                        .color(theme::MUTED),
+                    );
+                }
+                let toggle = ui.input(|input| input.modifiers.command);
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
                     .show(ui, |ui| {
@@ -2273,18 +2343,30 @@ impl App {
                             } else {
                                 &folder.path
                             };
+                            let selected = self.selected_folders.contains(&folder.id);
                             if ui
                                 .add_enabled(
                                     !self.camera_busy,
-                                    egui::Button::new(label)
-                                        .selected(self.folder.as_ref() == Some(&folder.id)),
+                                    egui::Button::new(label).selected(selected),
                                 )
                                 .clicked()
                             {
-                                self.folder = Some(folder.id.clone());
+                                if !toggle {
+                                    self.selected_folders = vec![folder.id.clone()];
+                                } else if selected {
+                                    self.selected_folders.retain(|id| *id != folder.id);
+                                } else {
+                                    self.selected_folders.push(folder.id.clone());
+                                }
                             }
                         }
                     });
+                if self.selected_folders.len() > 1 {
+                    ui.label(format!(
+                        "{} folders selected · reviewed together",
+                        self.selected_folders.len()
+                    ));
+                }
                 ui.horizontal(|ui| {
                     if self.camera_busy {
                         ui.spinner();
@@ -2295,7 +2377,9 @@ impl App {
                 });
                 if ui
                     .add_enabled(
-                        !self.camera_busy && self.device.is_some() && self.folder.is_some(),
+                        !self.camera_busy
+                            && self.device.is_some()
+                            && !self.selected_folders.is_empty(),
                         egui::Button::new("Start review"),
                     )
                     .clicked()
@@ -2426,19 +2510,22 @@ impl App {
             ..Default::default()
         };
         if let Some(session) = &self.session
-            && let Source::Mtp { device, folder } = &session.source
-            && let Some(RecentSource::Camera {
-                device_name,
-                folder_path,
-                ..
-            }) = self.settings.recent_sources.iter().find(|source| {
-                matches!(source,
-                    RecentSource::Camera { device_id, folder_id, .. }
-                        if device_id == device && folder_id == folder)
-            })
+            && let Source::Mtp { device, folders } = &session.source
+            && let Some((name, paths)) = self
+                .settings
+                .recent_sources
+                .iter()
+                .find(|source| {
+                    matches!(source,
+                        RecentSource::Camera { device_id, folder_id, extra_folder_paths, .. }
+                            if device_id == device
+                                && Some(folder_id) == folders.first()
+                                && extra_folder_paths.len() + 1 == folders.len())
+                })
+                .and_then(RecentSource::preset_source)
         {
-            preset.device = device_name.clone();
-            preset.source_path = folder_path.clone();
+            preset.device = name;
+            preset.source_paths = paths;
         }
         preset
     }
@@ -2493,7 +2580,9 @@ impl eframe::App for App {
             raw.events.append(&mut smoke.input);
         }
     }
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let progress = self.taskbar_progress();
+        self.taskbar.show(frame, progress);
         self.canvas.begin_frame();
         let start = Instant::now();
         let ctx = ui.ctx().clone();
@@ -2584,7 +2673,9 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BACKGROUND).inner_margin(8))
             .show(ui, |ui| {
-                if self.session.is_none() {
+                if self.session.is_none() && self.quick_import.is_some() {
+                    self.preset_import_view(ui);
+                } else if self.session.is_none() {
                     egui::ScrollArea::vertical()
                         .id_salt("welcome-content")
                         .auto_shrink([false, false])
@@ -2841,17 +2932,18 @@ mod tests {
         assert_eq!(paths.album_name.as_deref(), Some("Holiday"));
         app.session.as_mut().unwrap().source = Source::Mtp {
             device: "device-id".into(),
-            folder: "folder-id".into(),
+            folders: vec!["folder-id".into(), "raw-id".into()],
         };
         app.settings.recent_sources = vec![RecentSource::Camera {
             device_id: "device-id".into(),
             device_name: "X-T5".into(),
             folder_id: "folder-id".into(),
             folder_path: "SD Card/DCIM".into(),
+            extra_folder_paths: vec!["SD Card/RAW".into()],
         }];
         let draft = app.review_import_preset();
         assert_eq!(draft.device, "X-T5");
-        assert_eq!(draft.source_path, "SD Card/DCIM");
+        assert_eq!(draft.source_paths, ["SD Card/DCIM", "SD Card/RAW"]);
         assert_eq!(draft.raw_path, preset.raw_path);
         assert!(
             draft.date.is_empty(),
@@ -2869,7 +2961,7 @@ mod tests {
         use crate::mtp_worker::{MtpMediaKind, RemoteAsset, RemoteSession, RemoteShot};
         let remote = || RemoteSession {
             device_id: "camera".into(),
-            source_folder_id: "folder".into(),
+            source_folder_ids: vec!["folder".into()],
             shots: ["locked", "open"]
                 .into_iter()
                 .map(|stem| RemoteShot {
@@ -2945,7 +3037,7 @@ mod tests {
             root.join("presets.json"),
         )
         .unwrap();
-        app.install(review::scan_local(photos, None).unwrap());
+        app.install(review::scan_local(photos, None, &PairingRule::default()).unwrap());
         app
     }
     #[test]
