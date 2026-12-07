@@ -3,7 +3,7 @@ mod list_content;
 mod list_devices;
 
 pub use copy_files::copy_files;
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) use copy_files::merge_listings;
 pub(crate) use copy_files::plan_copy;
 pub use list_content::list_content;
