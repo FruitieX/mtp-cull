@@ -84,6 +84,7 @@ pub(crate) fn plan_copy(
 }
 
 /// Keeps one entry for objects reachable from more than one listed folder.
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) fn merge_listings(files: Vec<MtpFileInfo>) -> Vec<MtpFileInfo> {
     let mut seen = std::collections::HashSet::new();
     files
