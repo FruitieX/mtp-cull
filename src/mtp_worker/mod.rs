@@ -1,3 +1,5 @@
+#[cfg(any(windows, target_os = "linux", test))]
+mod indexing;
 mod planning;
 #[cfg(any(windows, target_os = "linux", test))]
 mod runtime;
@@ -22,7 +24,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
 pub use linux::MtpWorker;
 pub(crate) use planning::plan_import;
-pub use planning::{ImportPaths, MtpMediaKind, classify_media_name};
+pub use planning::{
+    DEFAULT_PAIRING_PATTERN, ImportPaths, MtpMediaKind, PairingRule, classify_media_name,
+};
 #[cfg(not(any(windows, target_os = "linux")))]
 pub use unsupported::MtpWorker;
 #[cfg(windows)]
@@ -69,8 +73,30 @@ pub struct RemoteShot {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RemoteSession {
     pub device_id: String,
-    pub source_folder_id: String,
+    /// One or more source containers merged into this session.
+    pub source_folder_ids: Vec<String>,
     pub shots: Vec<RemoteShot>,
+}
+
+impl RemoteSession {
+    /// Stable key for the merged folder set; a single folder keeps its own ID.
+    pub fn folder_key(&self) -> String {
+        folder_set_key(&self.source_folder_ids)
+    }
+}
+
+/// Order-independent identity of a set of source folders. A single folder maps
+/// to its own ID so caches and review state from single-folder sessions remain.
+pub fn folder_set_key(folder_ids: &[String]) -> String {
+    let mut ids = folder_ids.to_vec();
+    ids.sort();
+    ids.dedup();
+    match ids.as_slice() {
+        [one] => one.clone(),
+        ids => blake3::hash(format!("folders\0{}", ids.join("\0")).as_bytes())
+            .to_hex()
+            .to_string(),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -125,7 +151,11 @@ pub enum MtpRequest {
     },
     StartSession {
         device_id: String,
-        source_folder_id: String,
+        /// Folders are scanned recursively and merged. Files are paired across
+        /// folders when their path relative to their own folder matches.
+        source_folder_ids: Vec<String>,
+        /// Regular expression for [`PairingRule`].
+        pairing_pattern: String,
     },
     SetPriority {
         shot_ids: Vec<String>,
@@ -138,7 +168,8 @@ pub enum MtpRequest {
     },
     ListFiles {
         device_id: String,
-        path: Option<String>,
+        /// Folders listed recursively and merged; empty lists the device root.
+        paths: Vec<String>,
     },
     CopyFiles {
         files: Vec<MtpCopyItem>,
@@ -325,9 +356,9 @@ impl MtpBackend {
         }
     }
 
-    pub fn list_files(&self, device_id: String, path: Option<String>) -> Result<Vec<MtpFileInfo>> {
+    pub fn list_files(&self, device_id: String, paths: Vec<String>) -> Result<Vec<MtpFileInfo>> {
         self.worker
-            .send(MtpRequest::ListFiles { device_id, path })?;
+            .send(MtpRequest::ListFiles { device_id, paths })?;
         loop {
             match self.worker.recv()? {
                 MtpEvent::FilesListed(files) => return Ok(files),

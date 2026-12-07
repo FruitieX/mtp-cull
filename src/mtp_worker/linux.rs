@@ -1,7 +1,8 @@
 use super::ProgressReporter;
+use super::indexing::{ScannedMedia, group_shots};
 use super::{
-    MtpCopyError, MtpCopyItem, MtpCopyResult, MtpDevice, MtpEvent, MtpFileInfo, RemoteAsset,
-    RemoteSession, RemoteShot, SourceFolder, check_cancelled, is_cancelled,
+    MtpCopyError, MtpCopyItem, MtpCopyResult, MtpDevice, MtpEvent, MtpFileInfo, PairingRule,
+    RemoteAsset, RemoteSession, SourceFolder, check_cancelled, folder_set_key, is_cancelled,
     planning::{classify_media_name, normalize_source_path, plan_import},
     send_progress,
 };
@@ -13,7 +14,7 @@ use mtp_rs::{
     ByteRange, Error as MtpError, MtpDevice as UsbMtpDevice, ObjectCollection, ObjectHandle,
     ObjectInfo, Storage, StorageId,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -48,9 +49,9 @@ struct FolderReference {
 }
 
 struct PrivateSession {
-    storage: Storage,
+    storages: HashMap<StorageId, Storage>,
     public: RemoteSession,
-    objects: HashMap<String, ObjectHandle>,
+    objects: HashMap<String, (StorageId, ObjectHandle)>,
     cache_directory: PathBuf,
 }
 
@@ -112,60 +113,54 @@ impl WorkerState {
     fn scan_session(
         &mut self,
         device_id: String,
-        source_folder_id: String,
+        source_folder_ids: Vec<String>,
+        pairing: PairingRule,
     ) -> Result<PrivateSession> {
-        let source = self
-            .source_folders
-            .get(&device_id)
-            .and_then(|folders| folders.get(&source_folder_id))
-            .cloned()
-            .ok_or_else(|| {
-                eyre!(
-                    "MTP source folder {source_folder_id:?} is unknown; list source folders again"
-                )
-            })?;
         let device = open_device(&device_id)?;
-        let storage = block_on(device.storage(source.storage_id))
-            .wrap_err("failed to open the selected MTP storage")?;
-        let source_handle = block_on(resolve_folder(&storage, &source.components))?;
-        let cache_directory = super::staging::directory(&device_id, &source_folder_id)?;
-        let nonce = super::staging::nonce();
-        let mut grouped = BTreeMap::<String, Vec<RemoteAsset>>::new();
-        let mut objects = HashMap::new();
-        block_on(collect_media(
-            &storage,
-            &device_id,
-            source.storage_id,
-            source_handle,
-            &mut grouped,
-            &mut objects,
-        ))?;
-
-        let mut shots = Vec::with_capacity(grouped.len());
-        for (stem, mut assets) in grouped {
-            for asset in &mut assets {
-                asset.cache_key =
-                    super::staging::asset_key(&device_id, &source_folder_id, asset, &nonce);
+        let mut storages = HashMap::new();
+        let mut media = Vec::new();
+        for source_folder_id in &source_folder_ids {
+            let source = self
+                .source_folders
+                .get(&device_id)
+                .and_then(|folders| folders.get(source_folder_id))
+                .cloned()
+                .ok_or_else(|| {
+                    eyre!(
+                        "MTP source folder {source_folder_id:?} is unknown; list source folders again"
+                    )
+                })?;
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                storages.entry(source.storage_id)
+            {
+                entry.insert(
+                    block_on(device.storage(source.storage_id))
+                        .wrap_err("failed to open the selected MTP storage")?,
+                );
             }
-            assets.sort_by(|left, right| {
-                left.name
-                    .cmp(&right.name)
-                    .then(left.object_id.cmp(&right.object_id))
-            });
-            shots.push(RemoteShot {
-                id: shot_id(&device_id, &source_folder_id, &stem),
-                stem: stem.rsplit('\0').next().unwrap_or(&stem).to_owned(),
-                assets,
-            });
+            let storage = &storages[&source.storage_id];
+            let source_handle = block_on(resolve_folder(storage, &source.components))?;
+            block_on(collect_media(
+                storage,
+                &device_id,
+                source.storage_id,
+                source_folder_id,
+                source_handle,
+                &mut media,
+            ))?;
         }
+        let cache_directory =
+            super::staging::directory(&device_id, &folder_set_key(&source_folder_ids))?;
+        let nonce = super::staging::nonce();
+        let (shots, objects) = group_shots(&device_id, &source_folder_ids, media, &pairing, &nonce);
         let mut public = RemoteSession {
             device_id,
-            source_folder_id,
+            source_folder_ids,
             shots,
         };
         super::staging::restore(&mut public, &cache_directory)?;
         Ok(PrivateSession {
-            storage,
+            storages,
             public,
             objects,
             cache_directory,
@@ -224,11 +219,12 @@ impl WorkerState {
                 )?
                 .0
             } else {
-                let handle = *session.objects.get(&asset.object_id).ok_or_else(|| {
-                    eyre!("MTP object {:?} is no longer retained", asset.object_id)
-                })?;
+                let (storage, handle) =
+                    *session.objects.get(&asset.object_id).ok_or_else(|| {
+                        eyre!("MTP object {:?} is no longer retained", asset.object_id)
+                    })?;
                 block_on(copy_windowed_no_clobber(
-                    &session.storage,
+                    &session.storages[&storage],
                     handle,
                     asset.size,
                     &destination,
@@ -293,12 +289,12 @@ impl WorkerState {
         let path = super::staging::path(&session.cache_directory, &asset);
         if super::staging::verified(&path, &asset).is_none() {
             super::staging::discard_invalid(&path)?;
-            let handle = *session
+            let (storage, handle) = *session
                 .objects
                 .get(&asset.object_id)
                 .ok_or_else(|| eyre!("camera object disappeared"))?;
             let (_, hash) = block_on(copy_windowed_no_clobber(
-                &session.storage,
+                &session.storages[&storage],
                 handle,
                 asset.size,
                 &path,
@@ -333,64 +329,74 @@ impl WorkerState {
     fn list_files(
         &mut self,
         device_id: &str,
-        path: Option<&str>,
+        paths: &[String],
         events: &mut super::EventSink<'_>,
         cancel: &AtomicBool,
     ) -> Result<Vec<MtpFileInfo>> {
         self.session = None;
         self.legacy_session = None;
         let device = open_device(device_id)?;
-        let storages = block_on(device.storages()).wrap_err("failed to enumerate MTP storages")?;
-        let requested = path.map(normalize_source_path).transpose()?;
+        let requests = if paths.is_empty() {
+            vec![None]
+        } else {
+            paths
+                .iter()
+                .map(|path| normalize_source_path(path).map(Some))
+                .collect::<Result<Vec<_>>>()?
+        };
         let mut files = Vec::new();
         let mut storage_objects = HashMap::new();
         let mut legacy_storages = HashMap::new();
-        let mut matched_storage = false;
         let mut progress = ProgressReporter::new(events, cancel, "list files");
 
-        for storage in storages {
-            check_cancelled(cancel)?;
-            let storage_id = storage.id();
-            let storage_name = storage_name(&storage);
-            let (source, root_path) = match &requested {
-                None => (None, storage_name.clone()),
-                Some(path) => {
-                    let components = path.components().collect::<Vec<_>>();
-                    if components
-                        .first()
-                        .and_then(|component| component.as_os_str().to_str())
-                        != Some(storage_name.as_str())
-                    {
-                        continue;
+        for requested in requests {
+            let storages =
+                block_on(device.storages()).wrap_err("failed to enumerate MTP storages")?;
+            let mut matched_storage = false;
+            for storage in storages {
+                check_cancelled(cancel)?;
+                let storage_id = storage.id();
+                let storage_name = storage_name(&storage);
+                let (source, root_path) = match &requested {
+                    None => (None, storage_name.clone()),
+                    Some(path) => {
+                        let components = path.components().collect::<Vec<_>>();
+                        if components
+                            .first()
+                            .and_then(|component| component.as_os_str().to_str())
+                            != Some(storage_name.as_str())
+                        {
+                            continue;
+                        }
+                        matched_storage = true;
+                        let folder_components = components[1..]
+                            .iter()
+                            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                            .collect::<Vec<_>>();
+                        let source = block_on(resolve_folder(&storage, &folder_components))?;
+                        (source, path.to_string_lossy().into_owned())
                     }
-                    matched_storage = true;
-                    let folder_components = components[1..]
-                        .iter()
-                        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-                        .collect::<Vec<_>>();
-                    let source = block_on(resolve_folder(&storage, &folder_components))?;
-                    (source, path.to_string_lossy().into_owned())
-                }
-            };
-            let mut collection = LegacyCollection {
-                device_id,
-                storage_id,
-                root_path: &root_path,
-                files: &mut files,
-                objects: &mut storage_objects,
-                progress: &mut progress,
-            };
-            block_on(collect_legacy_media(&storage, source, &mut collection))?;
-            legacy_storages.insert(storage_id, storage);
+                };
+                let mut collection = LegacyCollection {
+                    device_id,
+                    storage_id,
+                    root_path: &root_path,
+                    files: &mut files,
+                    objects: &mut storage_objects,
+                    progress: &mut progress,
+                };
+                block_on(collect_legacy_media(&storage, source, &mut collection))?;
+                legacy_storages.insert(storage_id, storage);
+            }
+
+            if let Some(path) = &requested
+                && !matched_storage
+            {
+                return Err(eyre!("failed to find MTP path {:?}", path.display()));
+            }
         }
 
-        if requested.is_some() && !matched_storage {
-            return Err(eyre!(
-                "failed to find MTP path {:?}",
-                path.unwrap_or_default()
-            ));
-        }
-
+        let mut files = crate::commands::merge_listings(files);
         files.sort_by(|left, right| {
             left.file_type
                 .copy_order()
@@ -497,8 +503,13 @@ impl super::runtime::Backend for WorkerState {
     fn folders(&mut self, id: &str) -> Result<Vec<SourceFolder>> {
         self.list_source_folders(id)
     }
-    fn start(&mut self, device: String, folder: String) -> Result<RemoteSession> {
-        let session = self.scan_session(device, folder)?;
+    fn start(
+        &mut self,
+        device: String,
+        folders: Vec<String>,
+        pairing: PairingRule,
+    ) -> Result<RemoteSession> {
+        let session = self.scan_session(device, folders, pairing)?;
         let public = session.public.clone();
         self.session = Some(session);
         Ok(public)
@@ -526,11 +537,11 @@ impl super::runtime::Backend for WorkerState {
     fn files(
         &mut self,
         device: &str,
-        path: Option<&str>,
+        paths: &[String],
         events: &mut super::EventSink<'_>,
         cancel: &AtomicBool,
     ) -> Result<Vec<MtpFileInfo>> {
-        self.list_files(device, path, events, cancel)
+        self.list_files(device, paths, events, cancel)
     }
     fn copy(
         &mut self,
@@ -642,9 +653,9 @@ async fn collect_media(
     storage: &Storage,
     device_id: &str,
     storage_id: StorageId,
+    folder_id: &str,
     source: Option<ObjectHandle>,
-    grouped: &mut BTreeMap<String, Vec<RemoteAsset>>,
-    objects: &mut HashMap<String, ObjectHandle>,
+    media: &mut Vec<ScannedMedia<(StorageId, ObjectHandle)>>,
 ) -> Result<()> {
     let mut pending = vec![(source, String::new())];
     while let Some((parent, parent_path)) = pending.pop() {
@@ -663,29 +674,30 @@ async fn collect_media(
                 continue;
             };
             let object_id = object_id(device_id, storage_id, object.handle);
-            let preview_path = None;
-            objects.insert(object_id.clone(), object.handle);
             let source_path = join_remote_path(&parent_path, &object.filename);
             let modified = object
                 .modified
                 .as_ref()
                 .or(object.created.as_ref())
                 .map(|t| format!("{t:?}"));
-            grouped
-                .entry(format!("{parent_path}\0{stem}"))
-                .or_default()
-                .push(RemoteAsset {
+            media.push(ScannedMedia {
+                folder_id: folder_id.to_owned(),
+                parent_path: parent_path.clone(),
+                stem,
+                asset: RemoteAsset {
                     object_id,
                     name: object.filename,
                     kind,
                     size: object.size,
-                    preview_path,
+                    preview_path: None,
                     source_path,
                     modified,
                     cache_key: String::new(),
                     // mtp-rs 0.32 parses ProtectionStatus but omits it from ObjectInfo.
                     protected: false,
-                });
+                },
+                handle: (storage_id, object.handle),
+            });
         }
     }
     Ok(())
@@ -724,12 +736,6 @@ fn storage_name(storage: &Storage) -> String {
     } else {
         description.to_owned()
     }
-}
-
-fn shot_id(device_id: &str, source_folder_id: &str, stem: &str) -> String {
-    blake3::hash(format!("{device_id}\0{source_folder_id}\0{stem}").as_bytes())
-        .to_hex()
-        .to_string()
 }
 
 fn device_id(location_id: u64) -> String {

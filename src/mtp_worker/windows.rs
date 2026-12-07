@@ -1,13 +1,14 @@
+use super::indexing::{ScannedMedia, group_shots};
 use super::{
-    MtpCopyError, MtpCopyItem, MtpCopyResult, MtpDevice, MtpEvent, MtpFileInfo, RemoteAsset,
-    RemoteSession, RemoteShot, SourceFolder, check_cancelled, is_cancelled,
+    MtpCopyError, MtpCopyItem, MtpCopyResult, MtpDevice, MtpEvent, MtpFileInfo, PairingRule,
+    RemoteAsset, RemoteSession, SourceFolder, check_cancelled, folder_set_key, is_cancelled,
     planning::{classify_media_name, normalize_source_path, plan_import},
     send_progress,
 };
 use crate::mtp_file::MtpFileType;
 use crate::safe_copy::{CopyOutcome, copy_reader_verified};
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use winmtp::PortableDevices::{
@@ -113,47 +114,28 @@ impl WorkerState {
     fn scan_session(
         &mut self,
         device_id: String,
-        source_folder_id: String,
+        source_folder_ids: Vec<String>,
+        pairing: PairingRule,
     ) -> Result<PrivateSession> {
         let device = self.open_device(&device_id)?;
-        let root = device
-            .content()
-            .wrap_err("failed to access MTP device content")?
-            .root()
-            .wrap_err("failed to access MTP device root")?;
-        let source = find_container(root, &source_folder_id)?
-            .ok_or_else(|| eyre!("MTP source folder {source_folder_id:?} no longer exists"))?;
-        let cache_directory = super::staging::directory(&device_id, &source_folder_id)?;
-        let nonce = super::staging::nonce();
-        let mut grouped = BTreeMap::<String, Vec<(RemoteAsset, Object)>>::new();
-        collect_media(source, "", &mut grouped)?;
-
-        let mut objects = HashMap::new();
-        let mut shots = Vec::with_capacity(grouped.len());
-        for (stem, mut assets) in grouped {
-            assets.sort_by(|left, right| {
-                left.0
-                    .name
-                    .cmp(&right.0.name)
-                    .then(left.0.object_id.cmp(&right.0.object_id))
-            });
-            let id = shot_id(&device_id, &source_folder_id, &stem);
-            let mut public_assets = Vec::with_capacity(assets.len());
-            for (mut asset, object) in assets {
-                asset.cache_key =
-                    super::staging::asset_key(&device_id, &source_folder_id, &asset, &nonce);
-                objects.insert(asset.object_id.clone(), object);
-                public_assets.push(asset);
-            }
-            shots.push(RemoteShot {
-                id,
-                stem: stem.rsplit('\0').next().unwrap_or(&stem).to_owned(),
-                assets: public_assets,
-            });
+        let mut media = Vec::new();
+        for source_folder_id in &source_folder_ids {
+            let root = device
+                .content()
+                .wrap_err("failed to access MTP device content")?
+                .root()
+                .wrap_err("failed to access MTP device root")?;
+            let source = find_container(root, source_folder_id)?
+                .ok_or_else(|| eyre!("MTP source folder {source_folder_id:?} no longer exists"))?;
+            collect_media(source, source_folder_id, "", &mut media)?;
         }
+        let cache_directory =
+            super::staging::directory(&device_id, &folder_set_key(&source_folder_ids))?;
+        let nonce = super::staging::nonce();
+        let (shots, objects) = group_shots(&device_id, &source_folder_ids, media, &pairing, &nonce);
         let mut public = RemoteSession {
             device_id,
-            source_folder_id,
+            source_folder_ids,
             shots,
         };
         super::staging::restore(&mut public, &cache_directory)?;
@@ -324,37 +306,45 @@ impl WorkerState {
     fn list_files(
         &mut self,
         device_id: &str,
-        path: Option<&str>,
+        paths: &[String],
         events: &mut super::EventSink<'_>,
         cancel: &AtomicBool,
     ) -> Result<Vec<MtpFileInfo>> {
         self.session = None;
         self.legacy_session = None;
         let device = self.open_device(device_id)?;
-        let root = device
-            .content()
-            .wrap_err("failed to access MTP device content")?
-            .root()
-            .wrap_err("failed to access MTP device root")?;
-        let source = match path {
-            Some(path) if !path.trim_matches(['/', '\\']).is_empty() => root
-                .object_by_path(std::path::Path::new(&normalize_source_path(path)?))
-                .wrap_err_with(|| format!("failed to find MTP path {path:?}"))?,
-            _ => root,
+        let requests = if paths.is_empty() {
+            vec![None]
+        } else {
+            paths.iter().map(|path| Some(path.as_str())).collect()
         };
-        let root_path = path.unwrap_or_default().trim_matches(['/', '\\']);
         let mut files = Vec::new();
         let mut objects = HashMap::new();
         let mut progress = 0;
-        collect_legacy_files(
-            source,
-            root_path,
-            &mut files,
-            &mut objects,
-            cancel,
-            events,
-            &mut progress,
-        )?;
+        for path in requests {
+            let root = device
+                .content()
+                .wrap_err("failed to access MTP device content")?
+                .root()
+                .wrap_err("failed to access MTP device root")?;
+            let source = match path {
+                Some(path) if !path.trim_matches(['/', '\\']).is_empty() => root
+                    .object_by_path(std::path::Path::new(&normalize_source_path(path)?))
+                    .wrap_err_with(|| format!("failed to find MTP path {path:?}"))?,
+                _ => root,
+            };
+            let root_path = path.unwrap_or_default().trim_matches(['/', '\\']);
+            collect_legacy_files(
+                source,
+                root_path,
+                &mut files,
+                &mut objects,
+                cancel,
+                events,
+                &mut progress,
+            )?;
+        }
+        let mut files = crate::commands::merge_listings(files);
         files.sort_by(|left, right| {
             left.file_type
                 .copy_order()
@@ -464,8 +454,13 @@ impl super::runtime::Backend for WorkerState {
     fn folders(&mut self, id: &str) -> Result<Vec<SourceFolder>> {
         self.list_source_folders(id)
     }
-    fn start(&mut self, device: String, folder: String) -> Result<RemoteSession> {
-        let session = self.scan_session(device, folder)?;
+    fn start(
+        &mut self,
+        device: String,
+        folders: Vec<String>,
+        pairing: PairingRule,
+    ) -> Result<RemoteSession> {
+        let session = self.scan_session(device, folders, pairing)?;
         let public = session.public.clone();
         self.session = Some(session);
         Ok(public)
@@ -493,11 +488,11 @@ impl super::runtime::Backend for WorkerState {
     fn files(
         &mut self,
         device: &str,
-        path: Option<&str>,
+        paths: &[String],
         events: &mut super::EventSink<'_>,
         cancel: &AtomicBool,
     ) -> Result<Vec<MtpFileInfo>> {
-        self.list_files(device, path, events, cancel)
+        self.list_files(device, paths, events, cancel)
     }
     fn copy(
         &mut self,
@@ -564,8 +559,9 @@ fn find_container(container: Object, target_id: &str) -> Result<Option<Object>> 
 
 fn collect_media(
     container: Object,
+    folder_id: &str,
     parent_path: &str,
-    grouped: &mut BTreeMap<String, Vec<(RemoteAsset, Object)>>,
+    media: &mut Vec<ScannedMedia<Object>>,
 ) -> Result<()> {
     for child in container
         .children()
@@ -573,7 +569,7 @@ fn collect_media(
     {
         if is_container(&child) {
             let child_path = join_remote_path(parent_path, &child.name().to_string_lossy());
-            collect_media(child, &child_path, grouped)?;
+            collect_media(child, folder_id, &child_path, media)?;
             continue;
         }
         if !child.object_type().is_file_like() {
@@ -604,32 +600,25 @@ fn collect_media(
         let size = metadata
             .get_u64(&WPD_OBJECT_SIZE)
             .wrap_err_with(|| format!("failed to read file size for {name}"))?;
-        let preview_path = None;
-        grouped
-            .entry(format!("{parent_path}\0{stem}"))
-            .or_default()
-            .push((
-                RemoteAsset {
-                    object_id,
-                    name,
-                    kind,
-                    size,
-                    preview_path,
-                    source_path,
-                    modified,
-                    cache_key: String::new(),
-                    protected,
-                },
-                child,
-            ));
+        media.push(ScannedMedia {
+            folder_id: folder_id.to_owned(),
+            parent_path: parent_path.to_owned(),
+            stem,
+            asset: RemoteAsset {
+                object_id,
+                name,
+                kind,
+                size,
+                preview_path: None,
+                source_path,
+                modified,
+                cache_key: String::new(),
+                protected,
+            },
+            handle: child,
+        });
     }
     Ok(())
-}
-
-fn shot_id(device_id: &str, source_folder_id: &str, stem: &str) -> String {
-    blake3::hash(format!("{device_id}\0{source_folder_id}\0{stem}").as_bytes())
-        .to_hex()
-        .to_string()
 }
 
 fn join_remote_path(parent: &str, name: &str) -> String {

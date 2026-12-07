@@ -248,6 +248,7 @@ mod tests {
                 device_name: "Fujifilm X-T5".into(),
                 folder_id: "folder-id".into(),
                 folder_path: "DCIM/100_FUJI".into(),
+                extra_folder_paths: Vec::new(),
             },
         ];
         {

@@ -63,12 +63,13 @@ pub struct CopyArgs {
 
     /// File path that will be copied from recursively, ignoring subdirectory structure.
     /// You can find this path from explorer.exe, look at the address bar after the device name.
+    /// Repeat to copy from several folders, e.g. a camera app's separate RAW folder.
     ///
     /// Defaults to device root.
     ///
-    /// Example: DCIM/Camera
-    #[clap(long, short, verbatim_doc_comment)]
-    pub source_path: Option<String>,
+    /// Example: -s "Internal shared storage/DCIM/Camera" -s "Internal shared storage/Pictures/Raw"
+    #[clap(long = "source-path", short, verbatim_doc_comment)]
+    pub source_paths: Vec<String>,
 
     /// Date to use for the album directory, defaults to today.
     ///
@@ -135,6 +136,26 @@ mod tests {
             clap::error::ErrorKind::DisplayHelp
         );
         assert!(Cli::try_parse_from(["mtp-cull", "copy"]).is_err());
+        let Some(Commands::Copy(copy)) = Cli::try_parse_from([
+            "mtp-cull",
+            "copy",
+            "-s",
+            "DCIM/Camera",
+            "-s",
+            "Pictures/Raw",
+            "-p",
+            "p",
+            "-v",
+            "v",
+            "-r",
+            "r",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("copy did not parse")
+        };
+        assert_eq!(copy.source_paths, ["DCIM/Camera", "Pictures/Raw"]);
         assert!(Cli::try_parse_from(["mtp-cull", "typo"]).is_err());
     }
 }

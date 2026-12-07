@@ -41,7 +41,12 @@ no CMake/NASM:
 ```console
 cargo run --release -- ui
 cargo run --release -- ui --source "C:/Photos/session" --raw-source "C:/Photos/RAW"
+cargo run --release -- copy -d "Pixel 10 Pro" \
+  -s "Internal shared storage/DCIM/Camera" -s "Internal shared storage/Pictures/Raw" \
+  -p "P:/Photos" -v "V:/Videos" -r "Z:/Photography/Undeveloped"
 ```
+
+Repeat `-s` to copy from several folders in one run.
 
 Linux direct MTP setup is covered in [docs/linux.md](docs/linux.md). With CMake
 and NASM available, use `cargo run --release --features turbo -- ui`.
@@ -50,12 +55,19 @@ The MTP CLI commands support Windows and Linux through the same device worker.
 
 ## Review workflow
 
-1. Open **Camera**, choose a device and folder, then start review. JPEG originals
+1. Open **Camera**, choose a device and folder, then start review. Ctrl-click
+   further folders to review them together, e.g. a phone camera app that keeps
+   RAW files in `Pictures/Raw` apart from `DCIM/Camera`. JPEG originals
    stage in the background, prioritizing the current image and its neighbors.
    Alternatively, open a local JPEG folder and optionally a separate RAW folder.
 2. Mark images **Keep**, **Reject**, or **Unreviewed**. JPEG/RAW linking defaults
-   to on: choosing a JPEG also chooses its matching RAF. Pairing uses exact stems
-   within the same relative source folder. Ambiguous pairs are flagged and excluded
+   to on: choosing a JPEG also chooses its matching RAW. Files pair when their
+   folder relative to their own source folder matches and their pairing keys
+   match. The key comes from the **Pairing pattern** setting, a regular expression
+   applied to the file name without its extension (first capture group, otherwise
+   the whole match). The default `^[^.]+` keeps the name up to its first dot, so
+   `PXL_1.RAW-01.COVER.jpg` pairs with `PXL_1.RAW-02.ORIGINAL.dng`; an empty pattern
+   pairs exact names only. Ambiguous pairs are flagged and excluded
    from import; missing companions are reported in the import summary.
    On Windows, photos protected (locked) on the camera start as **Keep** the first
    time a camera folder is reviewed; saved choices always take precedence.
@@ -160,15 +172,18 @@ in the database but are not automatically migrated to metadata-based sessions.
 
 On the home page, **Add import preset** saves a device/source and destinations for
 one-click copying. You can also use **More > Import presets** or Ctrl+Shift+I.
-Set a name, device name, recursive MTP source path, photo/video/RAW destination
+Set a name, device name, recursive MTP source folders (one per line, e.g. a
+camera app's separate RAW folder below `DCIM/Camera`), photo/video/RAW destination
 roots, optional date/album, and whether to continue after individual file errors.
 A blank device uses the first connected device, a blank source uses the device
 root, and a blank date means today at the time the preset runs. Duplicate a preset
 to reuse device settings for another photographer or destination.
 
 Saved presets appear under **Import without reviewing**. Click one to copy all
-supported photos, RAWs and videos through the CLI copy worker, with progress,
-cancellation, collision checks and identical-file skipping. This does not stage
+supported photos, RAWs and videos through the CLI copy worker. A dedicated import
+screen shows progress, speed, time remaining and a summary, with cancellation,
+collision checks and identical-file skipping. On Windows the taskbar button shows
+the progress too. This does not stage
 JPEGs or apply review picks. Close an active review session to return home and run
 a preset. Completed destination files survive cancellation; source files remain
 intact. The output layout is exactly `destination/year/date album/filename`.

@@ -83,13 +83,23 @@ pub(crate) fn plan_copy(
         .collect())
 }
 
+/// Keeps one entry for objects reachable from more than one listed folder.
+#[cfg(any(windows, target_os = "linux", test))]
+pub(crate) fn merge_listings(files: Vec<MtpFileInfo>) -> Vec<MtpFileInfo> {
+    let mut seen = std::collections::HashSet::new();
+    files
+        .into_iter()
+        .filter(|file| seen.insert(file.object_id.clone()))
+        .collect()
+}
+
 pub fn copy_files(args: &CopyArgs) -> Result<()> {
     let date = args
         .date
         .unwrap_or_else(|| chrono::Local::now().date_naive());
     let backend = MtpBackend::spawn()?;
     let device = backend.select_device(args.device.as_deref())?;
-    let files = backend.list_files(device.id, args.source_path.clone())?;
+    let files = backend.list_files(device.id, args.source_paths.clone())?;
     let copy_items = plan_copy(&files, args, date)?;
     let total_size = files.iter().map(|file| file.size).sum::<u64>();
     let total_files = files.len();
@@ -125,7 +135,7 @@ pub fn copy_files(args: &CopyArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::destination_for;
+    use super::{destination_for, merge_listings};
     use crate::cli::CopyArgs;
     use crate::mtp_file::MtpFileType;
     use crate::mtp_worker::MtpFileInfo;
@@ -145,7 +155,7 @@ mod tests {
     fn builds_destination_with_path_joins() {
         let args = CopyArgs {
             device: None,
-            source_path: None,
+            source_paths: Vec::new(),
             date: None,
             pictures_path: "pictures".to_owned(),
             videos_path: "videos".to_owned(),
@@ -170,10 +180,19 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_listings_keep_the_first_entry_per_object() {
+        let files = merge_listings(vec![file("a.jpg"), file("b.jpg"), file("a.jpg")]);
+        assert_eq!(
+            files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["a.jpg", "b.jpg"]
+        );
+    }
+
+    #[test]
     fn rejects_album_path_traversal() {
         let args = CopyArgs {
             device: None,
-            source_path: None,
+            source_paths: Vec::new(),
             date: None,
             pictures_path: "pictures".to_owned(),
             videos_path: "videos".to_owned(),

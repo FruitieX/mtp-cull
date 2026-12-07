@@ -1,4 +1,4 @@
-use crate::mtp_worker::{MtpMediaKind, RemoteSession, classify_media_name};
+use crate::mtp_worker::{MtpMediaKind, PairingRule, RemoteSession, classify_media_name};
 use color_eyre::eyre::{Result, WrapErr};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -104,8 +104,14 @@ impl Shot {
 
 #[derive(Clone, Debug)]
 pub enum Source {
-    Local { root: PathBuf, raw: Option<PathBuf> },
-    Mtp { device: String, folder: String },
+    Local {
+        root: PathBuf,
+        raw: Option<PathBuf>,
+    },
+    Mtp {
+        device: String,
+        folders: Vec<String>,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct Session {
@@ -117,7 +123,8 @@ impl Session {
     pub fn from_remote(remote: RemoteSession) -> Self {
         let id = identity(&format!(
             "mtp\0{}\0{}",
-            remote.device_id, remote.source_folder_id
+            remote.device_id,
+            remote.folder_key()
         ));
         let shots = remote
             .shots
@@ -149,7 +156,7 @@ impl Session {
             id,
             source: Source::Mtp {
                 device: remote.device_id,
-                folder: remote.source_folder_id,
+                folders: remote.source_folder_ids,
             },
             shots,
         }
@@ -211,6 +218,8 @@ pub struct Settings {
     pub raw_root: String,
     pub video_root: String,
     pub album: String,
+    /// Regular expression deriving the JPEG/RAW pairing key from a file stem.
+    pub pairing_pattern: String,
     pub bindings: BTreeMap<String, String>,
     pub recent_sources: Vec<crate::recent_sources::RecentSource>,
 }
@@ -239,6 +248,7 @@ impl Default for Settings {
             raw_root: String::new(),
             video_root: String::new(),
             album: String::new(),
+            pairing_pattern: crate::mtp_worker::DEFAULT_PAIRING_PATTERN.to_owned(),
             bindings: BTreeMap::new(),
             recent_sources: Vec::new(),
         }
@@ -258,7 +268,7 @@ pub fn local_identity(path: &Path, metadata: &std::fs::Metadata) -> String {
     identity(&format!("{}\0{}\0{stamp}", path.display(), metadata.len()))
 }
 
-pub fn scan_local(root: PathBuf, raw: Option<PathBuf>) -> Result<Session> {
+pub fn scan_local(root: PathBuf, raw: Option<PathBuf>, pairing: &PairingRule) -> Result<Session> {
     let root = root
         .canonicalize()
         .wrap_err("could not open source folder")?;
@@ -298,6 +308,7 @@ pub fn scan_local(root: PathBuf, raw: Option<PathBuf>) -> Result<Session> {
                 continue;
             };
             let relative = dir.strip_prefix(&base).unwrap_or(&dir);
+            let stem = pairing.key(&stem).to_owned();
             let group = format!("{}\0{stem}", relative.display());
             let shot_id = identity(&format!("{id}\0{group}"));
             let path = entry.path();
@@ -403,7 +414,7 @@ mod tests {
         for name in ["a.JPG", "a.RAF", "b.RAF", "clip.MOV"] {
             std::fs::write(dir.path().join(name), b"fixture").unwrap();
         }
-        let mut session = scan_local(dir.path().to_owned(), None).unwrap();
+        let mut session = scan_local(dir.path().to_owned(), None, &PairingRule::default()).unwrap();
         let indices = (0..session.shots.len()).collect::<Vec<_>>();
         let mut history = History::default();
         history.apply(
@@ -430,7 +441,7 @@ mod tests {
                 .unwrap();
             }
         }
-        let session = scan_local(dir.path().to_owned(), None).unwrap();
+        let session = scan_local(dir.path().to_owned(), None, &PairingRule::default()).unwrap();
         assert_eq!(session.shots.len(), 500);
         assert!(
             session
@@ -445,7 +456,7 @@ mod tests {
         for name in ["a.JPG", "a.RAF", "clip.MOV"] {
             std::fs::write(dir.path().join(name), b"bytes").unwrap();
         }
-        let mut session = scan_local(dir.path().to_owned(), None).unwrap();
+        let mut session = scan_local(dir.path().to_owned(), None, &PairingRule::default()).unwrap();
         let index = session
             .shots
             .iter()
@@ -476,13 +487,33 @@ mod tests {
         assert_eq!(session.selected_ids(&settings).len(), 2);
     }
     #[test]
+    fn separate_raw_folder_pairs_suffixed_names_with_the_default_pattern() {
+        let jpeg = tempfile::tempdir().unwrap();
+        let raw = tempfile::tempdir().unwrap();
+        std::fs::write(jpeg.path().join("PXL_1.RAW-01.COVER.jpg"), b"jpeg").unwrap();
+        std::fs::write(raw.path().join("PXL_1.RAW-02.ORIGINAL.dng"), b"raw").unwrap();
+        let rule = PairingRule::new(crate::mtp_worker::DEFAULT_PAIRING_PATTERN).unwrap();
+        let session =
+            scan_local(jpeg.path().to_owned(), Some(raw.path().to_owned()), &rule).unwrap();
+        assert_eq!(session.shots.len(), 1);
+        assert_eq!(session.shots[0].name, "PXL_1");
+        assert!(session.shots[0].has(Kind::Jpeg) && session.shots[0].has(Kind::Raw));
+        let exact = scan_local(
+            jpeg.path().to_owned(),
+            Some(raw.path().to_owned()),
+            &PairingRule::default(),
+        )
+        .unwrap();
+        assert_eq!(exact.shots.len(), 2);
+    }
+    #[test]
     fn repeated_stems_in_different_folders_are_not_paired() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("one")).unwrap();
         std::fs::create_dir(dir.path().join("two")).unwrap();
         std::fs::write(dir.path().join("one/a.JPG"), b"jpeg").unwrap();
         std::fs::write(dir.path().join("two/a.RAF"), b"raw").unwrap();
-        let session = scan_local(dir.path().to_owned(), None).unwrap();
+        let session = scan_local(dir.path().to_owned(), None, &PairingRule::default()).unwrap();
         assert_eq!(session.shots.len(), 2);
     }
 }
