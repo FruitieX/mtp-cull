@@ -916,7 +916,7 @@ mod tests {
 
         let preview = decode_jpeg_preview(&path, Some(6), None).unwrap();
 
-        assert_eq!(preview.size, [3, 2]);
+        assert_eq!(preview.resolution(), [3, 2]);
     }
 
     #[test]

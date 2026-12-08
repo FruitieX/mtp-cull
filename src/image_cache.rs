@@ -63,7 +63,7 @@ pub struct Picture {
 }
 impl Picture {
     fn bytes(&self) -> usize {
-        self.image.pixels.len() * 4 + self.focus.as_ref().map_or(0, |f| f.energy.len())
+        self.image.pixels().len() * 4 + self.focus.as_ref().map_or(0, |f| f.energy.len())
     }
 }
 struct Entry {
@@ -566,9 +566,9 @@ mod tests {
         std::fs::write(&path, oriented).unwrap();
         let picture = decode(&Key::fit(path.clone(), 20)).unwrap();
         assert_eq!(picture.source_size, [60, 40]);
-        assert_eq!(picture.image.size, [20, 13]);
+        assert_eq!(picture.image.resolution(), [20, 13]);
         let native = decode(&Key::native(path)).unwrap();
-        assert_eq!(native.image.size, [60, 40]);
+        assert_eq!(native.image.resolution(), [60, 40]);
     }
     #[test]
     fn decoding_preserves_native_dimensions_for_scaled_preview() {
@@ -579,7 +579,7 @@ mod tests {
             .unwrap();
         let picture = decode(&Key::fit(path, 80)).unwrap();
         assert_eq!(picture.source_size, [320, 200]);
-        assert_eq!(picture.image.size, [80, 50]);
+        assert_eq!(picture.image.resolution(), [80, 50]);
     }
     #[test]
     fn queued_demand_is_bounded_and_replaced_after_navigation() {

@@ -147,7 +147,7 @@ impl App {
                         if !self.thumbnails.contains_key(&key) && let Some((loaded, picture)) = self.cache.preview(&key, true)
                             && let Some(rank) = loaded.preview_rank(&key, true)
                             && !self.thumbnails.keys().any(|candidate| candidate.preview_rank(&key, true).is_some_and(|candidate_rank| candidate_rank >= rank)) {
-                            let bytes = picture.image.pixels.len() * 4;
+                            let bytes = picture.image.pixels().len() * 4;
                             if uploaded < 4 && upload_bytes + bytes <= 8 * 1024 * 1024 {
                                 self.thumbnails.insert(loaded, ui.ctx().load_texture(format!("thumb:{}:{edge}", path.display()), picture.image.clone(), egui::TextureOptions::LINEAR));
                                 uploaded += 1;
@@ -163,7 +163,7 @@ impl App {
                             pins.insert(displayed.clone());
                             self.thumbnail_ticks.insert(displayed, self.thumbnail_tick);
                             let area = egui::Rect::from_min_max(rect.min + egui::vec2(6.0, 6.0), rect.max - egui::vec2(6.0, 40.0));
-                            let size = texture.size_vec2();
+                            let size = texture.resolution_vec2();
                             let scale = (area.width() / size.x).min(area.height() / size.y);
                             ui.painter().image(texture.id(), egui::Rect::from_center_size(area.center(), size * scale), egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                         }
@@ -209,7 +209,7 @@ impl App {
         let mut bytes = self
             .thumbnails
             .values()
-            .map(|t| t.size()[0] * t.size()[1] * 4)
+            .map(|t| t.resolution()[0] * t.resolution()[1] * 4)
             .sum::<usize>();
         while self.thumbnails.len() > 256 || bytes > budget {
             let oldest = self
@@ -220,7 +220,7 @@ impl App {
                 .map(|(key, _)| key.clone());
             if let Some(key) = oldest {
                 if let Some(texture) = self.thumbnails.remove(&key) {
-                    bytes -= texture.size()[0] * texture.size()[1] * 4;
+                    bytes -= texture.resolution()[0] * texture.resolution()[1] * 4;
                 }
                 self.thumbnail_ticks.remove(&key);
             } else {
