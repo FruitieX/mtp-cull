@@ -291,7 +291,7 @@ impl Canvas {
             + self
                 .overlays
                 .values()
-                .map(|t| t.handle.size()[0] * t.handle.size()[1] * 4)
+                .map(|t| t.handle.resolution()[0] * t.handle.resolution()[1] * 4)
                 .sum::<usize>()
     }
     pub fn native(&self) -> bool {
@@ -789,8 +789,8 @@ impl Canvas {
             texture.tick = self.tick;
             return Some(texture.handle.id());
         }
-        let bytes = picture.image.pixels.len() * 4;
-        let resident_bytes = self.sampling.bytes(picture.image.size);
+        let bytes = picture.image.pixels().len() * 4;
+        let resident_bytes = self.sampling.bytes(picture.image.resolution());
         // Never admit speculative textures that the next frame must evict.
         // Include mip levels: two 40 MP photos already use about 405 MiB.
         // Visible panes may exceed the budget; background work must wait.

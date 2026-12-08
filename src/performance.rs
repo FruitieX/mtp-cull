@@ -90,7 +90,7 @@ mod tests {
                 })
                 .unwrap();
                 times.push(start.elapsed().as_secs_f64() * 1000.0);
-                sizes.push(picture.image.size);
+                sizes.push(picture.image.resolution());
                 std::hint::black_box(picture);
             }
             times.sort_by(f64::total_cmp);

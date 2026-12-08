@@ -77,8 +77,8 @@ impl Mipmapper {
     }
     pub fn upload(&self, image: &egui::ColorImage) -> Texture {
         let size = wgpu::Extent3d {
-            width: image.size[0] as u32,
-            height: image.size[1] as u32,
+            width: image.resolution()[0] as u32,
+            height: image.resolution()[1] as u32,
             depth_or_array_layers: 1,
         };
         let levels = size.max_mips(wgpu::TextureDimension::D2);
