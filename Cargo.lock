@@ -2360,9 +2360,9 @@ dependencies = [
 
 [[package]]
 name = "mtp-rs"
-version = "0.42.0"
+version = "0.43.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6171df79833061f670b836bfe0f905f18650f7b1881ea2cea4e01f17bec6f579"
+checksum = "78e5d6df8c5666178de29b7cbf336b154fd8c1be4b59e53cc1d7f14b971ebe29"
 dependencies = [
  "async-trait",
  "bytes",
