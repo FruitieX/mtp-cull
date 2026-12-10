@@ -250,5 +250,4 @@ cargo test --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-`scripts/build-windows.ps1 -Test` checks and builds the SIMD version. The former
-`src/ui.rs` is retained as historical source; `src/app.rs` is the active UI.
+`scripts/build-windows.ps1 -Test` checks and builds the SIMD version.

@@ -1,10 +1,6 @@
 mod bursts;
 mod cli;
 mod commands;
-// Retain regression coverage for the previous database and orientation pipeline.
-#[cfg(test)]
-#[allow(dead_code)]
-mod culling;
 mod focus;
 mod image_cache;
 mod import_presets;
@@ -12,6 +8,7 @@ mod imports;
 mod mipmaps;
 // Direct MTP backends exist only on Windows and Linux. Elsewhere the worker is
 // a stub, so the backend-facing types and helpers are intentionally unused.
+mod app;
 #[cfg_attr(
     not(any(windows, target_os = "linux")),
     expect(dead_code, reason = "no direct MTP backend on this platform")
@@ -35,8 +32,6 @@ mod safe_copy;
 mod taskbar;
 mod theme;
 mod transfer_progress;
-#[path = "app.rs"]
-mod ui;
 mod viewer;
 mod windows_app;
 
@@ -57,7 +52,7 @@ fn main() -> color_eyre::eyre::Result<()> {
         cli::Commands::Ui(args) => {
             let detached = windows_app::detach_owned_console();
             windows_app::set_app_id();
-            if let Err(error) = ui::init(args) {
+            if let Err(error) = app::init(args) {
                 if detached {
                     windows_app::show_startup_error(&format!("{error:#}"));
                 }

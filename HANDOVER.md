@@ -2,11 +2,9 @@
 
 ## Implemented September 2026
 
-The camera-first UI has been replaced. `main.rs` maps `ui` to `app.rs`; the old
-`ui.rs` is retained as historical source, and `culling.rs` only compiles for its
-legacy database/orientation regression tests. Pre-existing working-tree edits were
-preserved in checkpoint commit `855d1bf`. The remote CLI improvements were merged
-into the device worker while retaining the new viewer and persistent staging.
+The camera-first UI has been replaced by the culling UI in `app.rs`. The remote CLI
+improvements were merged into the device worker while retaining the new viewer and
+persistent staging.
 
 Use [README.md](README.md) for workflow/build/shortcuts and [TODO.md](TODO.md) for
 the implementation checklist. [docs/performance.md](docs/performance.md) records
