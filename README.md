@@ -1,8 +1,8 @@
 # mtp-cull
 
 Review camera JPEGs on the PC, choose the keepers, then copy their JPEG and RAW
-originals to your NAS. Source files remain intact. The MTP CLI
-copy command keeps its original workflow.
+originals to your NAS. Source files remain intact. A `copy` subcommand copies
+from an MTP device without the UI.
 
 ## Run
 
@@ -32,8 +32,8 @@ scores wait for full-resolution analysis.
 
 Running the binary without arguments opens the UI, including when double-clicked
 in Windows. UI launch closes its Explorer-created console; launches from an
-existing terminal keep that terminal attached. Explicit CLI subcommands and
-`--help` still work.
+existing terminal keep that terminal attached. Subcommands and `--help` run
+without the UI.
 
 A portable build using the current pure Rust `image`/`zune-jpeg` decoder needs
 no CMake/NASM:
@@ -239,10 +239,10 @@ is 512 MiB and staged originals have a 32 GiB disk quota. Active images stay pin
 Decode queues are bounded and replaced on navigation. Background work does not
 read every RAW file or hash the whole camera before review can begin.
 
-See [measured performance and repeatable checks](docs/performance.md),
-[worker/import behavior](docs/direct-mtp-culling.md), and the
-[implementation checklist](TODO.md). Camera and NAS performance still require
-hardware validation; cold decoding is slower than cached navigation.
+See [measured performance and repeatable checks](docs/performance.md)
+and [worker/import behavior](docs/direct-mtp-culling.md). Camera and NAS
+performance have not been validated on hardware yet; cold decoding is slower
+than cached navigation.
 
 ```console
 cargo fmt --all -- --check
