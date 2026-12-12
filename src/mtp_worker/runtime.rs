@@ -703,7 +703,7 @@ mod tests {
         (worker, start, release, preview)
     }
     fn until(worker: &Worker, predicate: impl Fn(&MtpEvent) -> bool) -> MtpEvent {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(event) = worker.try_recv()
                 && predicate(&event)

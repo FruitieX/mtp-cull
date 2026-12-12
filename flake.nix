@@ -27,7 +27,10 @@
             rustc = rust;
           };
           nativeBuildInputs = [ pkgs.pkg-config pkgs.cmake pkgs.nasm ];
+          # nixpkgs' cargo hook links libsqlite3-sys against the system
+          # SQLite found by pkg-config instead of rusqlite's bundled copy.
           buildInputs = [
+            pkgs.sqlite
             pkgs.udev
             pkgs.libxkbcommon
             pkgs.wayland
