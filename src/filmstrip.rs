@@ -31,6 +31,7 @@ impl App {
         let mut chosen = None;
         let mut context_target = None;
         let mut context_command = None;
+        let mut select_burst = None;
         let mut ai_setup = false;
         let mut restore_ai = false;
         let follow = std::mem::take(&mut self.reel_follow);
@@ -100,6 +101,7 @@ impl App {
                     }
                     if response.secondary_clicked() { context_target = Some(index); }
                     let selected = self.reel_selection.indices.contains(&index);
+                    let burst=self.burst_groups.get(&index).copied();
                     response.context_menu(|ui| {
                         ui.label(egui::RichText::new(&shot.name).strong());
                         ui.label(format!("{} image(s) selected", if selected { self.reel_selection.indices.len() } else { 1 }));
@@ -115,6 +117,13 @@ impl App {
                             }
                         }
                         ui.separator();
+                        if let Some(id)=burst {
+                            let count=self.visible.iter().filter(|i|self.burst_groups.get(i)==Some(&id)).count();
+                            if ui.button(format!("Select burst B{id} ({count})")).clicked(){
+                                select_burst=Some(index);
+                                ui.close();
+                            }
+                        }
                         if ui.add_enabled(self.ai_scan.is_none(),egui::Button::new("AI cull…")).clicked(){
                             context_target=Some(index);
                             ai_setup=true;
@@ -183,6 +192,14 @@ impl App {
                             ui.painter().image(texture.id(), egui::Rect::from_center_size(area.center(), size * scale), egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                         }
                     }
+                    if let Some(id)=burst {
+                        // Continue the band through the gap only for adjacent members on this row.
+                        let continues=|p:usize| p/columns==position/columns && self.visible.get(p).is_some_and(|i|self.burst_groups.get(i)==Some(&id));
+                        let left=if position>0 && continues(position-1){rect.left()-4.0}else{rect.left()+6.0};
+                        let right=if continues(position+1){rect.right()+4.0}else{rect.right()-6.0};
+                        let band=egui::Rect::from_min_max(egui::pos2(left,rect.bottom()-39.0),egui::pos2(right,rect.bottom()-36.0));
+                        ui.painter().rect_filled(band,0.0,theme::BURST_COLORS[(id as usize-1)%theme::BURST_COLORS.len()]);
+                    }
                     let name = ui.painter().layout(shot.name.clone(), egui::FontId::proportional(12.0), theme::TEXT, rect.width() - 16.0);
                     ui.painter().with_clip_rect(rect).galley(rect.left_bottom() + egui::vec2(8.0, -34.0), name, theme::TEXT);
                     let ai=shot.review_asset(self.media_filter,self.settings.link_raw).and_then(|asset|asset.ai);
@@ -195,7 +212,7 @@ impl App {
                         ui.painter().galley(pos,galley,theme::TEXT);
                     }
                     let detail = format!("{}{}{}{}",
-                        self.burst_groups.get(&index).map(|id| format!("B{id} · ")).unwrap_or_default(),
+                        burst.map(|id| format!("B{id} · ")).unwrap_or_default(),
                         if self.pinned == Some(index) { "A · " } else { "" },
                         if shot.conflict() { "PAIR CONFLICT" } else { decision.label() },
                         if ai.is_some_and(|c|c.manual) {" · manual"} else {""});
@@ -228,6 +245,9 @@ impl App {
             }
             self.selected = index;
             self.canvas.active_a = false;
+        }
+        if let Some(index) = select_burst {
+            self.select_burst(index);
         }
         if ai_setup {
             self.ai_setup = Some(self.settings.ai_options);

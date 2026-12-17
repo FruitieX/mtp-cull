@@ -222,7 +222,7 @@ impl ImageCache {
         self.get(&best).map(|picture| (best, picture))
     }
     pub fn feature(&self, key: &Key) -> Option<crate::bursts::Feature> {
-        self.entries.get(key).map(|e| e.picture.feature)
+        self.entries.get(key).map(|e| e.picture.feature.clone())
     }
     pub fn source_size(&self, path: &std::path::Path) -> Option<[usize; 2]> {
         self.entries
@@ -394,7 +394,8 @@ pub fn decode(key: &Key) -> Result<Picture> {
     } else {
         image
     };
-    let feature = crate::bursts::Feature {
+    let mut feature = crate::bursts::Feature {
+        colors: None,
         time: info.time,
         hash: if key.edge.is_some() {
             crate::bursts::similarity(&image)
@@ -407,6 +408,9 @@ pub fn decode(key: &Key) -> Result<Picture> {
         [rgba.width() as usize, rgba.height() as usize],
         rgba.as_raw(),
     ));
+    if key.edge == Some(crate::bursts::PREVIEW_EDGE) && feature.time.is_none() {
+        feature.colors = Some(Arc::new(crate::bursts::ColorSample::new(&image)));
+    }
     Ok(Picture {
         image,
         source_size,

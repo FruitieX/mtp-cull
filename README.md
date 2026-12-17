@@ -112,6 +112,12 @@ Filtering drops hidden photos from the editing selection. When comparison pane A
 is active, decision commands apply to A instead of the reel batch. Import still
 copies all Keep decisions, independently of the current editing selection.
 
+Enable **Bursts** above the filmstrip (Ctrl+B) to mark similar shots with a
+shared number and colored band in strip or grid view. Right-click a grouped
+thumbnail and choose **Select burst** to select its visible members. This
+works locally without an AI scan. Settings → Review controls the time and
+similarity limits. Shots without timestamps use a stricter visual match.
+
 Choose **Position > Bottom / Left / Right** above the thumbnails to move the reel;
 **Ctrl+Shift+G** cycles the three positions. Settings > Review also controls placement.
 A single strip runs left/right at the bottom and top/bottom on either side.

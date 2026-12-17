@@ -126,6 +126,7 @@ struct App {
     thumbnail_tick: u64,
     features: HashMap<PathBuf, crate::bursts::Feature>,
     burst_groups: HashMap<usize, u32>,
+    bursts_dirty: bool,
     loader: Option<mpsc::Receiver<std::result::Result<Session, String>>>,
     import: Option<ImportOperation>,
     worker: Option<MtpWorker>,
@@ -234,6 +235,7 @@ impl App {
             thumbnail_tick: 0,
             features: HashMap::new(),
             burst_groups: HashMap::new(),
+            bursts_dirty: true,
             loader: None,
             import: None,
             worker: None,
@@ -535,7 +537,12 @@ impl App {
         match command {
             Command::Bursts => {
                 self.settings.group_bursts = !self.settings.group_bursts;
-                self.save();
+                self.draft_settings.group_bursts = self.settings.group_bursts;
+                self.bursts_dirty = true;
+                if !self.settings.group_bursts {
+                    self.burst_groups.clear();
+                }
+                self.store.save_settings(&self.settings);
             }
             Command::NextBurst | Command::PreviousBurst => {
                 let current = self.burst_groups.get(&self.selected).copied();
@@ -1531,19 +1538,20 @@ impl App {
             }
         }
         if self.settings.group_bursts {
-            let before = self.features.len();
             for shot in &session.shots {
-                if let Some(path) = shot.preview() {
-                    let key = Key::fit(path.to_owned(), 512);
+                if let Some(path) = shot.preview()
+                    && !self.features.contains_key(path)
+                {
+                    let key = Key::fit(path.to_owned(), crate::bursts::PREVIEW_EDGE);
                     if let Some(feature) = self.cache.feature(&key) {
                         self.features.insert(path.to_owned(), feature);
-                    }
-                    if !self.features.contains_key(path) {
+                        self.bursts_dirty = true;
+                    } else {
                         self.demands.push((key, 4));
                     }
                 }
             }
-            if before != self.features.len() || self.burst_groups.is_empty() {
+            if std::mem::take(&mut self.bursts_dirty) {
                 self.burst_groups = crate::bursts::group(
                     &session.shots,
                     &self.features,
@@ -1813,8 +1821,9 @@ impl App {
                     self.decision_filter_control(ui);
                     self.reel_mode_control(ui, true);
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     self.reel_position_control(ui);
+                    self.burst_control(ui);
                     if self.settings.reel_grid {
                         self.reel_thumbnail_control(ui);
                     }
@@ -1824,6 +1833,7 @@ impl App {
             ui.horizontal(|ui| {
                 self.media_filters(ui);
                 self.decision_filter_control(ui);
+                self.burst_control(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.reel_layout_controls(ui, position);
                     if self.settings.reel_grid {
@@ -1833,6 +1843,34 @@ impl App {
             });
         }
     }
+    fn burst_control(&mut self, ui: &mut egui::Ui) {
+        let mut enabled = self.settings.group_bursts;
+        if ui.checkbox(&mut enabled,"Bursts")
+            .on_hover_text(self.button_text("Group similar shots locally. Right-click a grouped shot to select its visible burst.",Command::Bursts))
+            .changed(){
+            self.command(Command::Bursts);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn select_burst(&mut self, index: usize) {
+        let Some(id) = self.burst_groups.get(&index) else {
+            return;
+        };
+        if !self.visible.contains(&index) {
+            return;
+        }
+        self.reel_selection.single(index);
+        self.reel_selection.indices.extend(
+            self.visible
+                .iter()
+                .copied()
+                .filter(|i| self.burst_groups.get(i) == Some(id)),
+        );
+        self.selected = index;
+        self.canvas.active_a = false;
+    }
+
     fn media_filters(&mut self, ui: &mut egui::Ui) {
         theme::group(ui, |ui| {
             for (kind, label) in [
@@ -2255,6 +2293,7 @@ impl App {
                             self.refresh_visible();
                             self.settings_open = false;
                             self.burst_groups.clear();
+                            self.bursts_dirty=true;
                         }
                         if ui.button("Cancel").clicked() { self.settings_open = false; }
                     });
@@ -2949,6 +2988,30 @@ fn folder_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selecting_a_burst_respects_filters_and_never_changes_decisions() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = fixture_app(root.path());
+        app.command(Command::Bursts);
+        assert!(app.draft_settings.group_bursts);
+        app.reel_selection.single(1);
+        app.command(Command::Keep);
+        app.command(Command::FilterUnreviewed);
+        app.burst_groups = [(0, 1), (1, 1), (2, 2)].into_iter().collect();
+        app.select_burst(0);
+        assert_eq!(app.reel_selection.indices, [0].into_iter().collect());
+        app.command(Command::FilterAll);
+        app.select_burst(1);
+        assert_eq!(app.reel_selection.indices, [0, 1].into_iter().collect());
+        assert_eq!(app.selected, 1);
+        app.command(Command::Bursts);
+        assert!(app.burst_groups.is_empty());
+        assert_eq!(app.reel_selection.indices.len(), 2);
+        let shots = &app.session.as_ref().unwrap().shots;
+        assert_eq!(shots[0].decision(Kind::Jpeg, true), Decision::Unreviewed);
+        assert_eq!(shots[1].decision(Kind::Jpeg, true), Decision::Keep);
+    }
+
     #[test]
     fn grid_rows_follow_filtered_order_and_stop_at_boundaries() {
         let root = tempfile::tempdir().unwrap();

@@ -1,5 +1,10 @@
 use eframe::egui::{self, Color32, FontId, Stroke, TextStyle};
 
+pub const BURST_COLORS: [Color32; 3] = [
+    Color32::from_rgb(180, 153, 243),
+    Color32::from_rgb(118, 204, 217),
+    Color32::from_rgb(238, 193, 112),
+];
 pub const BACKGROUND: Color32 = Color32::from_rgb(18, 18, 20);
 pub const PANEL: Color32 = Color32::from_rgb(25, 25, 28);
 pub const SURFACE: Color32 = Color32::from_rgb(34, 34, 38);

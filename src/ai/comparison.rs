@@ -23,23 +23,6 @@ pub(super) struct Assessment {
 
 type Photo = (usize, PathBuf);
 
-fn visually_close(a: &eframe::egui::ColorImage, b: &eframe::egui::ColorImage) -> bool {
-    if a.resolution() != b.resolution() {
-        return false;
-    }
-    let mut difference = 0u32;
-    for y in 0..16 {
-        for x in 0..16 {
-            let at = ((2 * y + 1) * a.height() / 32) * a.width() + (2 * x + 1) * a.width() / 32;
-            let (p, q) = (a.pixels()[at], b.pixels()[at]);
-            difference += u32::from(p.r().abs_diff(q.r()))
-                + u32::from(p.g().abs_diff(q.g()))
-                + u32::from(p.b().abs_diff(q.b()));
-        }
-    }
-    difference <= 16 * 16 * 3 * 12
-}
-
 fn groups(
     photos: &[Photo],
     one_burst: bool,
@@ -53,53 +36,23 @@ fn groups(
     // The reel cache may contain only the current viewport. Compute small
     // features independently so offscreen members participate too.
     let mut features = Vec::with_capacity(photos.len());
-    let mut visual_groups = Vec::<Vec<usize>>::new();
-    let mut previous: Option<image_cache::Picture> = None;
     for (i, (_, path)) in photos.iter().enumerate() {
         ensure!(!cancel.load(Ordering::Acquire), "Cancelled");
-        let picture = image_cache::decode(&Key::fit(path.clone(), 512))
+        let picture = image_cache::decode(&Key::fit(path.clone(), bursts::PREVIEW_EDGE))
             .map_err(|_| eyre!("Could not decode JPEG for burst detection."))?;
         features.push(picture.feature);
         if i % 5 == 0 {
             progress(i + 1);
         }
-        // Without EXIF, require both a close hash and very similar color
-        // samples. A blank frame and a blue sky can have identical hashes.
-        if picture.feature.time.is_none() {
-            if let Some(last) = &previous
-                && path.parent() == photos[i - 1].1.parent()
-                && (picture.feature.hash ^ last.feature.hash).count_ones() <= distance
-                && visually_close(&last.image, &picture.image)
-            {
-                if let Some(group) = visual_groups
-                    .last_mut()
-                    .filter(|g| g.last() == Some(&(i - 1)))
-                {
-                    group.push(i);
-                } else {
-                    visual_groups.push(vec![i - 1, i]);
-                }
-            }
-            previous = Some(picture);
-        } else {
-            previous = None;
-        }
     }
-    let mut ids = bursts::group_features(
+    let ids = bursts::group_features(
         photos
             .iter()
             .enumerate()
-            .map(|(i, (_, p))| (i, p.as_path(), features[i])),
+            .map(|(i, (_, p))| (i, p.as_path(), &features[i])),
         window,
         distance,
     );
-    let mut next = ids.values().copied().max().unwrap_or_default();
-    for group in visual_groups {
-        next += 1;
-        for i in group {
-            ids.insert(i, next);
-        }
-    }
     let mut bursts = BTreeMap::<u32, Vec<usize>>::new();
     let mut singles = Vec::new();
     for i in 0..photos.len() {
