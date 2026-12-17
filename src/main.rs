@@ -1,3 +1,4 @@
+mod ai;
 mod bursts;
 mod cli;
 mod commands;

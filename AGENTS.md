@@ -19,6 +19,7 @@ directory.
 | --- | --- |
 | `cli.rs`, `commands/` | Command-line arguments and the list/copy subcommands; no subcommand starts the UI |
 | `app.rs` | UI orchestration, source picker, filters, filmstrip and dialogs |
+| `ai.rs`, `app/ai_dialog.rs` | Vision requests, pass scope, confidence filtering and suggestion review |
 | `theme.rs` | Dark palette, shared spacing, grouped controls and panel styling |
 | `review.rs` | Metadata index, pairing, linking, decisions and undo/redo |
 | `review_commands.rs` | Configurable command registry, exact shortcut matching and conflicts |

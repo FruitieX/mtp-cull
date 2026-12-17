@@ -1,0 +1,373 @@
+use super::{App, Command, Decision, Kind, egui, theme};
+use crate::ai::{self, Changes, Event, Job, Options, Strength};
+use std::{path::PathBuf, sync::mpsc::TryRecvError, time::Duration};
+
+enum Stage {
+    Setup,
+    Running(Job),
+    Review(Review),
+    Failed(String),
+}
+pub(super) struct Dialog {
+    selected: bool,
+    options: Options,
+    stage: Stage,
+}
+impl Dialog {
+    pub(super) fn new(selected: bool) -> Self {
+        Self {
+            selected,
+            options: Options::default(),
+            stage: Stage::Setup,
+        }
+    }
+    fn poll(&mut self) {
+        if let Stage::Running(job) = &mut self.stage {
+            self.stage = loop {
+                match job.events.try_recv() {
+                    Ok(Event::Progress(done)) => job.done = done,
+                    Ok(Event::Done(Ok(changes))) => break Stage::Review(Review::new(changes)),
+                    Ok(Event::Done(Err(error))) => break Stage::Failed(error.to_string()),
+                    Err(TryRecvError::Disconnected) => {
+                        break Stage::Failed("AI worker stopped.".into());
+                    }
+                    Err(TryRecvError::Empty) => return,
+                }
+            };
+        }
+    }
+}
+
+struct Review {
+    changes: Changes,
+    minimum: u8,
+    excluded: std::collections::HashSet<usize>,
+}
+
+impl Review {
+    fn new(changes: Changes) -> Self {
+        Self {
+            changes,
+            minimum: 80,
+            excluded: Default::default(),
+        }
+    }
+
+    fn visible(&self) -> impl Iterator<Item = (usize, ai::Rating)> + '_ {
+        self.changes
+            .iter()
+            .copied()
+            .filter(|(_, r)| r.confidence >= self.minimum)
+    }
+
+    fn accepted(&self) -> Vec<(usize, Decision)> {
+        self.visible()
+            .filter(|(index, _)| !self.excluded.contains(index))
+            .map(|(index, r)| (index, r.decision))
+            .collect()
+    }
+}
+
+impl App {
+    pub(super) fn ai_settings(&mut self, ui: &mut egui::Ui) {
+        let config = &mut self.draft_settings.ai;
+        ui.strong("OpenAI-compatible Chat Completions");
+        ui.label("API base URL");
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut config.endpoint)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("https://example.com/v1"),
+            )
+            .changed()
+        {
+            self.draft_api_key.clear();
+        }
+        if !config.endpoint.is_empty()
+            && let Err(error) = config.url()
+        {
+            ui.colored_label(theme::REJECT, error.to_string());
+        }
+        ui.label("Vision model ID");
+        ui.text_edit_singleline(&mut config.model);
+        ui.label("API key (optional, this launch only)");
+        ui.add(egui::TextEdit::singleline(&mut self.draft_api_key).password(true));
+        ui.label("Changing the URL clears the key. Use a trusted endpoint that accepts multiple JPEG images and returns JSON. Only starting a pass sends photos.");
+    }
+
+    pub(super) fn ai_photos(&self, selected: bool) -> Vec<(usize, PathBuf)> {
+        let Some(session) = &self.session else {
+            return vec![];
+        };
+        self.visible
+            .iter()
+            .copied()
+            .filter(|i| !selected || self.reel_selection.indices.contains(i))
+            .filter_map(|i| {
+                let shot = &session.shots[i];
+                let kind = shot.review_kind(self.media_filter);
+                if !matches!(kind, Kind::Jpeg | Kind::Raw)
+                    || shot.conflict()
+                    || shot.decision(kind, self.settings.link_raw) != Decision::Unreviewed
+                {
+                    return None;
+                }
+                Some((i, shot.preview()?.to_owned()))
+            })
+            .collect()
+    }
+
+    fn ai_setup(&self, ui: &mut egui::Ui, dialog: &mut Dialog) -> bool {
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut dialog.selected,
+                true,
+                format!("Selected ({})", self.reel_selection.indices.len()),
+            );
+            ui.selectable_value(
+                &mut dialog.selected,
+                false,
+                format!("Visible ({})", self.visible.len()),
+            );
+        });
+        let photos = self.ai_photos(dialog.selected);
+        let target = if self.media_filter == Some(Kind::Raw) && !self.settings.link_raw {
+            "RAW via paired JPEG"
+        } else if self.settings.link_raw {
+            "JPEG + linked RAW"
+        } else {
+            "JPEG"
+        };
+        ui.strong(format!("{} eligible · {target}", photos.len()));
+        ui.label("Only unreviewed shots with an available JPEG and no pairing conflicts. Wait for camera staging to include more photos.");
+        ui.separator();
+        ui.radio_value(
+            &mut dialog.options.picks,
+            false,
+            "Reject only · leave good shots for me",
+        );
+        ui.radio_value(
+            &mut dialog.options.picks,
+            true,
+            "Reject and pick · mark standout shots Keep",
+        );
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut dialog.options.strength,
+                Strength::Conservative,
+                "Conservative",
+            );
+            ui.selectable_value(&mut dialog.options.strength, Strength::Balanced, "Balanced");
+            ui.selectable_value(&mut dialog.options.strength, Strength::Strict, "Strict");
+        });
+        ui.label(match dialog.options.strength {
+            Strength::Conservative => "Reject only obvious technical failures.",
+            Strength::Balanced => "Also reject clear misses and weaker near-duplicates.",
+            Strength::Strict => "Also reject weak compositions and redundant takes.",
+        });
+        ui.separator();
+        let config = &self.settings.ai;
+        let ready = config.url().is_ok() && !config.model.trim().is_empty();
+        if ready {
+            ui.label(format!("{} · {}", config.model, config.endpoint));
+            ui.label(format!(
+                "Send {} resized JPEGs ({} px long edge) in {} requests. Provider charges may apply. Review suggestions before applying.",
+                photos.len(), ai::EDGE, photos.len().div_ceil(ai::BATCH)
+            ));
+            if config.url().unwrap().starts_with("http:") {
+                ui.colored_label(theme::REJECT, "HTTP sends images and any key unencrypted.");
+            }
+        } else {
+            ui.label("Configure a vision model and endpoint before starting.");
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    ready && !photos.is_empty(),
+                    egui::Button::new("Start AI pass"),
+                )
+                .clicked()
+            {
+                dialog.stage = Stage::Running(Job::start(
+                    config.clone(),
+                    self.api_key.clone(),
+                    dialog.options,
+                    photos,
+                ));
+            }
+            ui.button("AI settings…").clicked()
+        })
+        .inner
+    }
+
+    fn ai_review(&mut self, ui: &mut egui::Ui, review: &mut Review) -> bool {
+        if review.changes.is_empty() {
+            ui.label("The model left all photos unreviewed.");
+            return false;
+        }
+        ui.add(
+            egui::Slider::new(&mut review.minimum, 0..=100)
+                .text("Minimum confidence")
+                .suffix("%"),
+        );
+        ui.label("Model estimates only. Lower scores stay unreviewed.");
+        let matches: Vec<_> = review.visible().collect();
+        let rejects = matches
+            .iter()
+            .filter(|(_, r)| r.decision == Decision::Reject)
+            .count();
+        ui.strong(format!(
+            "{rejects} Reject · {} Keep · {} below threshold",
+            matches.len() - rejects,
+            review.changes.len() - matches.len()
+        ));
+        ui.label("Uncheck any suggestion to skip it. Apply is one undo step.");
+        let session = self.session.as_mut().unwrap();
+        let palette = theme::DecisionPalette::new(self.settings.colourblind);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .max_height(ui.ctx().content_rect().height() * 0.45)
+            .show_rows(ui, 84.0, matches.len(), |ui, rows| {
+                for &(index, rating) in &matches[rows] {
+                    let decision = rating.decision;
+                    let shot = &session.shots[index];
+                    ui.horizontal(|ui| {
+                        ui.set_height(84.0);
+                        let mut include = !review.excluded.contains(&index);
+                        if ui.checkbox(&mut include, decision.label()).changed() {
+                            if include {
+                                review.excluded.remove(&index);
+                            } else {
+                                review.excluded.insert(index);
+                            }
+                        }
+                        ui.label(format!("{}%", rating.confidence));
+                        if let Some(path) = shot.preview() {
+                            let key = super::Key::fit(path.to_owned(), 256);
+                            self.demands.push((key.clone(), 2));
+                            self.thumbnail_tick += 1;
+                            self.thumbnail_ticks
+                                .insert(key.clone(), self.thumbnail_tick);
+                            if !self.thumbnails.contains_key(&key)
+                                && let Some(pic) = self.cache.get(&key)
+                            {
+                                self.thumbnails.insert(
+                                    key.clone(),
+                                    ui.ctx().load_texture(
+                                        "AI review",
+                                        pic.image.clone(),
+                                        egui::TextureOptions::LINEAR,
+                                    ),
+                                );
+                            }
+                            if let Some(texture) = self.thumbnails.get(&key) {
+                                ui.add(egui::Image::new(texture).max_size(egui::vec2(128.0, 80.0)));
+                            }
+                        }
+                        ui.colored_label(palette.color(decision), &shot.name);
+                    });
+                }
+            });
+        let accepted = review.accepted();
+        let count = accepted.len();
+        if ui
+            .add_enabled(
+                count > 0,
+                egui::Button::new(format!("Apply {count} suggestions")),
+            )
+            .clicked()
+        {
+            self.history
+                .apply_batch(session, accepted, self.media_filter, self.settings.link_raw);
+            self.save();
+            self.refresh_visible();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn ai_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.ai.take() else {
+            return;
+        };
+        dialog.poll();
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::unique("ai-cull")).show(ctx, |ui| {
+            ui.set_width(440.0_f32.min(ctx.content_rect().width() - 48.0));
+            ui.heading("AI culling");
+            match &mut dialog.stage {
+                Stage::Setup => {
+                    if self.ai_setup(ui, &mut dialog) {
+                        self.command(Command::Settings);
+                        self.settings_tab = 3;
+                        close = true;
+                    }
+                }
+                Stage::Running(job) => {
+                    ui.label(format!("Analyzing photos · {} of {}", job.done, job.total));
+                    ui.add(egui::ProgressBar::new(job.done as f32 / job.total as f32));
+                    ui.label("Cancel discards all suggestions. A request already sent may finish.");
+                    ctx.request_repaint_after(Duration::from_millis(150));
+                }
+                Stage::Failed(message) => {
+                    ui.colored_label(theme::REJECT, message.as_str());
+                    ui.label("No decisions changed.");
+                    if ui.button("Back to setup").clicked() {
+                        dialog.stage = Stage::Setup;
+                    }
+                }
+                Stage::Review(review) => close = self.ai_review(ui, review),
+            }
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+        });
+        if !close && (!matches!(dialog.stage, Stage::Setup) || !response.should_close()) {
+            self.ai = Some(dialog);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn threshold_is_inclusive_and_preserves_manual_exclusions() {
+        let mut review = Review::new(vec![
+            (
+                2,
+                ai::Rating {
+                    decision: Decision::Keep,
+                    confidence: 79,
+                },
+            ),
+            (
+                4,
+                ai::Rating {
+                    decision: Decision::Reject,
+                    confidence: 80,
+                },
+            ),
+            (
+                7,
+                ai::Rating {
+                    decision: Decision::Keep,
+                    confidence: 95,
+                },
+            ),
+        ]);
+        assert_eq!(
+            review.accepted(),
+            [(4, Decision::Reject), (7, Decision::Keep)]
+        );
+        review.excluded.insert(4);
+        review.minimum = 96;
+        assert!(review.accepted().is_empty());
+        review.minimum = 0;
+        assert_eq!(review.visible().count(), 3);
+        assert_eq!(
+            review.accepted(),
+            [(2, Decision::Keep), (7, Decision::Keep)]
+        );
+    }
+}

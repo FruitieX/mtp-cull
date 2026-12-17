@@ -1,3 +1,4 @@
+mod ai_dialog;
 use crate::image_cache::{ImageCache, Key};
 use crate::import_presets::{self, ImportPreset};
 use crate::imports::{ImportOperation, ImportUpdate};
@@ -151,6 +152,9 @@ struct App {
     preset_error: Option<String>,
     quick_import: Option<quick_import::Run>,
     taskbar: crate::taskbar::Taskbar,
+    ai: Option<ai_dialog::Dialog>,
+    api_key: String,
+    draft_api_key: String,
     settings_open: bool,
     settings_tab: u8,
     import_open: bool,
@@ -241,6 +245,9 @@ impl App {
             preset_error,
             quick_import: None,
             taskbar: Default::default(),
+            ai: None,
+            api_key: String::new(),
+            draft_api_key: String::new(),
             settings_open: false,
             settings_tab: 0,
             import_open: false,
@@ -320,6 +327,7 @@ impl App {
             session.restore(&carried);
         }
         self.remember_source(&session.source);
+        self.ai = None;
         self.session = Some(session);
         self.selected = 0;
         self.reel_selection = crate::reel::Selection::default();
@@ -582,6 +590,7 @@ impl App {
                 }
                 self.save();
                 self.send(MtpRequest::CloseSession);
+                self.ai = None;
                 self.session = None;
                 self.loader = None;
                 self.cache.clear();
@@ -808,6 +817,7 @@ impl App {
                 }
             }
             Command::Settings => {
+                self.draft_api_key.clone_from(&self.api_key);
                 self.draft_settings = self.settings.clone();
                 self.settings_open = true;
             }
@@ -1594,6 +1604,11 @@ impl App {
                 {
                     self.command(Command::Import);
                 }
+                if self.session.is_some() && ui.button("AI cull…").clicked() {
+                    self.ai = Some(ai_dialog::Dialog::new(
+                        self.reel_selection.indices.len() > 1,
+                    ));
+                }
             });
         });
         if self.session.is_none() {
@@ -2073,7 +2088,7 @@ impl App {
                 .max_height((ctx.content_rect().height() - 100.0).max(240.0))
                 .show(ctx, |ui| {
                     theme::group(ui, |ui| {
-                        for (tab, label) in [(0, "Review"), (1, "Performance"), (2, "Shortcuts")] {
+                        for (tab, label) in [(0, "Review"), (1, "Performance"), (2, "Shortcuts"), (3, "AI culling")] {
                             if theme::tab(ui, self.settings_tab == tab, label).clicked() { self.settings_tab = tab; }
                         }
                     });
@@ -2084,6 +2099,7 @@ impl App {
                         .max_height((ui.available_height() - 90.0).clamp(80.0, 500.0))
                         .show(ui, |ui| {
                             match self.settings_tab {
+                                3 => self.ai_settings(ui),
                                 0 => {
                                     ui.label(egui::RichText::new("Decision colours").strong());
                                     ui.checkbox(&mut self.draft_settings.colourblind, "Colourblind-friendly colours");
@@ -2176,11 +2192,15 @@ impl App {
                         });
                     ui.separator();
                     let validation = review_commands::validate(&self.draft_settings.bindings).and_then(|()| {
+                        if !self.draft_settings.ai.endpoint.trim().is_empty() {
+                            self.draft_settings.ai.url().map_err(|error| error.to_string())?;
+                        }
                         PairingRule::new(&self.draft_settings.pairing_pattern).map(|_| ()).map_err(|error| error.to_string())
                     });
                     if let Err(error) = &validation { ui.colored_label(theme::REJECT, error); }
                     ui.horizontal(|ui| {
                         if ui.add_enabled(validation.is_ok(), egui::Button::new(egui::RichText::new("Save changes").color(theme::BACKGROUND).strong()).fill(theme::ACCENT)).clicked() {
+                            self.api_key.clone_from(&self.draft_api_key);
                             self.settings = self.draft_settings.clone();
                             self.save();
                             self.refresh_visible();
@@ -2587,7 +2607,9 @@ impl eframe::App for App {
         let start = Instant::now();
         let ctx = ui.ctx().clone();
         self.poll();
-        self.shortcuts(&ctx);
+        if self.ai.is_none() {
+            self.shortcuts(&ctx);
+        }
         self.demands.clear();
         self.cache
             .set_budget(self.settings.cpu_cache_mib * 1024 * 1024);
@@ -2780,6 +2802,7 @@ impl eframe::App for App {
                 }
             });
         self.dialogs(&ctx);
+        self.ai_dialog(&ctx);
         if let Some(session) = &self.session {
             let native = self.canvas.native();
             let focus = self.canvas.needs_focus();
@@ -3023,6 +3046,45 @@ mod tests {
         app.install(Session::from_remote(remote()));
         assert_eq!(decisions(&app)[0].0, Decision::Reject);
         assert_eq!(linked(&app), Decision::Reject);
+    }
+    #[test]
+    fn ai_scope_respects_selection_filters_staging_and_prior_choices() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = fixture_app(root.path());
+        app.reel_selection.indices = [0, 2].into_iter().collect();
+        let indices = |app: &App, selected| {
+            app.ai_photos(selected)
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(indices(&app, true), [0, 2]);
+        assert_eq!(indices(&app, false), [0, 1, 2]);
+        let session = app.session.as_mut().unwrap();
+        app.history.apply_batch(
+            session,
+            [(0, Decision::Reject), (1, Decision::Keep)],
+            None,
+            true,
+        );
+        assert_eq!(indices(&app, true), [2]);
+        app.media_filter = Some(Kind::Raw);
+        assert_eq!(indices(&app, false), [2]);
+        app.settings.link_raw = false;
+        assert_eq!(indices(&app, false), [0, 1, 2]);
+        let session = app.session.as_mut().unwrap();
+        app.history.undo(session);
+        session.shots[2]
+            .assets
+            .iter_mut()
+            .find(|a| a.kind == Kind::Jpeg)
+            .unwrap()
+            .path = None;
+        app.media_filter = None;
+        app.refresh_visible();
+        assert_eq!(indices(&app, false), [0, 1]);
+        app.history.redo(app.session.as_mut().unwrap());
+        assert!(indices(&app, false).is_empty());
     }
     fn fixture_app(root: &std::path::Path) -> App {
         let photos = root.join("photos");

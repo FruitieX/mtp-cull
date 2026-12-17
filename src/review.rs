@@ -196,6 +196,7 @@ impl Session {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub ai: crate::ai::Config,
     pub colourblind: bool,
     pub link_raw: bool,
     pub include_videos: bool,
@@ -226,6 +227,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            ai: Default::default(),
             colourblind: false,
             link_raw: true,
             include_videos: true,
@@ -358,8 +360,22 @@ impl History {
         linked: bool,
         decision: Decision,
     ) {
+        self.apply_batch(
+            session,
+            indices.iter().map(|&i| (i, decision)),
+            kind,
+            linked,
+        );
+    }
+    pub fn apply_batch(
+        &mut self,
+        session: &mut Session,
+        decisions: impl IntoIterator<Item = (usize, Decision)>,
+        kind: Option<Kind>,
+        linked: bool,
+    ) {
         let mut changes = Vec::new();
-        for &index in indices {
+        for (index, decision) in decisions {
             if let Some(shot) = session.shots.get_mut(index) {
                 let kind = shot.review_kind(kind);
                 let kind = if linked && kind == Kind::Raw && shot.has(Kind::Jpeg) {

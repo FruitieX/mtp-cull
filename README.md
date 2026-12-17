@@ -168,6 +168,36 @@ again. Camera assets without trustworthy timestamps deliberately require fresh
 decisions on reconnect. Old fingerprint-based decisions from the retired UI stay
 in the database but are not automatically migrated to metadata-based sessions.
 
+## Optional AI culling
+
+In **More → Settings → AI culling**, enter an OpenAI-compatible API base URL
+(such as `https://example.com/v1`) or the full Chat Completions URL and a vision
+model ID. The model must accept multiple JPEG data URLs and return JSON.
+The optional bearer key stays in memory for this launch. Changing the endpoint
+clears it. Use a trusted endpoint and HTTPS for remote connections.
+
+1. Ctrl-click shots or Shift-click a range in the reel, then choose **AI cull…**.
+   A multi-selection defaults to **Selected**. Otherwise the pass defaults to
+   **Visible**, respecting filters. Check the eligible count before starting.
+2. Choose **Reject only** to leave good shots for manual review, or **Reject and
+   pick** to allow Keep suggestions too. Conservative targets obvious failures,
+   Balanced also compares near-duplicates, and Strict asks for fewer redundant takes.
+3. **Start AI pass** sends re-encoded 1024 px JPEG previews without original
+   filenames or EXIF. Each request compares up to six shots in reel order.
+   Similar shots in different batches are judged independently. Provider charges
+   may apply. Cancelling discards results but cannot recall an in-flight request.
+4. Review the thumbnails and drag **Minimum confidence** (initially 80%) to
+   change which suggestions qualify without another request. Scores are the
+   model's own estimates, not measured accuracy. Uncheck individual suggestions
+   to skip them. Apply changes only the checked suggestions at or above the
+   threshold. Undo reverses the whole pass in one step.
+
+Only unreviewed targets with an available JPEG and no pairing conflict qualify.
+Wait for camera staging to finish to include all eligible camera shots. Normal
+JPEG/RAW linking applies. In an unlinked RAW view the model judges the paired
+JPEG and the decision applies to the RAW. A failed pass changes no decisions.
+AI culling never deletes or imports files.
+
 ## Import presets (without culling)
 
 On the home page, **Add import preset** saves a device/source and destinations for
