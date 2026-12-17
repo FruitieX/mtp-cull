@@ -32,6 +32,7 @@ impl App {
         let mut context_target = None;
         let mut context_command = None;
         let mut select_burst = None;
+        let mut open_burst = None;
         let mut ai_setup = false;
         let mut restore_ai = false;
         let follow = std::mem::take(&mut self.reel_follow);
@@ -102,6 +103,7 @@ impl App {
                     if response.secondary_clicked() { context_target = Some(index); }
                     let selected = self.reel_selection.indices.contains(&index);
                     let burst=self.burst_groups.get(&index).copied();
+                    if burst.is_some() && self.workspace.collapse && response.double_clicked(){open_burst=Some((index,false));}
                     response.context_menu(|ui| {
                         ui.label(egui::RichText::new(&shot.name).strong());
                         ui.label(format!("{} image(s) selected", if selected { self.reel_selection.indices.len() } else { 1 }));
@@ -118,7 +120,9 @@ impl App {
                         }
                         ui.separator();
                         if let Some(id)=burst {
-                            let count=self.visible.iter().filter(|i|self.burst_groups.get(i)==Some(&id)).count();
+                            let count=self.workspace.members.get(&id).map_or(1,Vec::len);
+                            if self.workspace.collapse && ui.button(if self.workspace.expanded.contains(&id){"Collapse burst"}else{"Expand burst"}).clicked(){open_burst=Some((index,false));ui.close();}
+                            if count>1 && ui.button("Compare burst at 100%").on_hover_text("Pin this frame and step through the burst with synchronized zoom and focus peaking.").clicked(){open_burst=Some((index,true));ui.close();}
                             if ui.button(format!("Select burst B{id} ({count})")).clicked(){
                                 select_burst=Some(index);
                                 ui.close();
@@ -213,8 +217,22 @@ impl App {
                         ui.painter().rect_filled(egui::Rect::from_min_size(pos,galley.size()).expand(3.0),3.0,theme::BACKGROUND);
                         ui.painter().galley(pos,galley,theme::TEXT);
                     }
+                    let mut badges=Vec::new();
+                    if shot.has(Kind::Video) {badges.push(shot.duration_ms.map_or("VIDEO".into(),crate::media::clock));}
+                    if shot.has(Kind::Raw) {badges.push("RAW".into());}
+                    if shot.protected {badges.push("Locked".into());}
+                    if shot.preview().is_none() && shot.has(Kind::Jpeg) {badges.push("Pending".into());}
+                    if !badges.is_empty() {
+                        let galley=ui.painter().layout_no_wrap(badges.join(" · "),egui::FontId::proportional(10.),theme::TEXT);
+                        let pos=rect.left_bottom()+egui::vec2(7.,-54.);
+                        ui.painter().rect_filled(egui::Rect::from_min_size(pos,galley.size()).expand(2.),2.,theme::BACKGROUND);
+                        ui.painter().galley(pos,galley,theme::TEXT);
+                    }
                     let detail = format!("{}{}{}{}",
-                        burst.map(|id| format!("B{id} · ")).unwrap_or_default(),
+                        burst.and_then(|id|self.workspace.members.get(&id).map(|members| {
+                            if self.workspace.collapse && self.workspace.compare.is_none() && !self.workspace.expanded.contains(&id) {format!("B{id} ×{} · ",members.len())}
+                            else {format!("B{id} {}/{} · ",members.iter().position(|&i|i==index).unwrap_or_default()+1,members.len())}
+                        })).unwrap_or_default(),
                         if self.pinned == Some(index) { "A · " } else { "" },
                         if shot.conflict() { "PAIR CONFLICT" } else { decision.label() },
                         if ai.is_some_and(|c|c.manual) {" · manual"} else {""});
@@ -230,6 +248,8 @@ impl App {
                         suggestion = format!("AI suggestion: {} · {}% confidence · {}% threshold{}\n",
                             choice.rating.decision.label(), choice.rating.confidence, choice.minimum,
                             if choice.manual { " · manual override" } else { "" });
+                        let detail=choice.rating.detail();
+                        if !detail.is_empty() {suggestion.push_str(&detail);suggestion.push('\n');}
                         if let Some(reason) = &choice.rating.reason {
                             suggestion.push_str(reason);
                             suggestion.push('\n');
@@ -256,10 +276,14 @@ impl App {
             self.selected = index;
             self.canvas.active_a = false;
         }
+        if let Some((index, compare)) = open_burst {
+            self.show_burst(index, compare);
+        }
         if let Some(index) = select_burst {
             self.select_burst(index);
         }
         if ai_setup {
+            self.include_scored = false;
             self.ai_setup = Some(self.settings.ai_options);
         }
         if restore_ai {

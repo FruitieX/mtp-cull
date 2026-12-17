@@ -62,6 +62,8 @@ pub struct Asset {
 }
 #[derive(Clone, Debug)]
 pub struct Shot {
+    pub duration_ms: Option<u64>,
+    pub protected: bool,
     pub video_thumbnail: Option<PathBuf>,
     pub id: String,
     pub name: String,
@@ -143,6 +145,8 @@ impl Session {
             .shots
             .into_iter()
             .map(|s| Shot {
+                duration_ms: None,
+                protected: s.assets.iter().any(|a| a.protected),
                 video_thumbnail: None,
                 id: s.id,
                 name: s.stem,
@@ -231,6 +235,7 @@ pub struct Settings {
     pub colourblind: bool,
     pub link_raw: bool,
     pub include_videos: bool,
+    pub confirm_unreviewed: bool,
     pub auto_advance: bool,
     pub group_bursts: bool,
     pub burst_window_ms: i64,
@@ -263,6 +268,7 @@ impl Default for Settings {
             colourblind: false,
             link_raw: true,
             include_videos: true,
+            confirm_unreviewed: false,
             auto_advance: false,
             group_bursts: false,
             burst_window_ms: 2000,
@@ -350,6 +356,8 @@ pub fn scan_local(root: PathBuf, raw: Option<PathBuf>, pairing: &PairingRule) ->
             groups
                 .entry(group)
                 .or_insert_with(|| Shot {
+                    duration_ms: None,
+                    protected: false,
                     video_thumbnail: None,
                     id: shot_id,
                     name: stem,
@@ -401,6 +409,7 @@ type Change = (String, State, State);
 #[derive(Default)]
 pub struct History {
     undo: Vec<Vec<Change>>,
+    pub revision: u64,
     redo: Vec<Vec<Change>>,
     // The first and most recent values for each asset in one slider gesture.
     pending: HashMap<String, (State, State)>,
@@ -484,19 +493,41 @@ impl History {
             .map(|(id, (a, b))| (id, a, b))
             .collect();
         if !changes.is_empty() {
+            self.revision += 1;
             self.undo.push(changes);
             self.redo.clear();
         }
     }
+    pub fn merge_scan(&mut self, previous: Option<u64>) {
+        if previous == self.revision.checked_sub(1) && self.undo.len() >= 2 {
+            let next = self.undo.pop().unwrap();
+            self.undo.last_mut().unwrap().extend(next);
+        }
+    }
+    pub fn entries(&self) -> impl Iterator<Item = String> + '_ {
+        self.undo.iter().rev().map(|changes| {
+            let (_, before, after) = &changes[0];
+            let label = match (&before.1, &after.1) {
+                (Some(a), Some(b)) if a.minimum != b.minimum && a.rating == b.rating => {
+                    "AI confidence"
+                }
+                (_, Some(b)) if !b.manual => "AI scores",
+                _ => after.0.label(),
+            };
+            format!("{label} · {} files", changes.len())
+        })
+    }
     pub fn undo(&mut self, session: &mut Session) {
         if let Some(changes) = self.undo.pop() {
             replay(session, &changes, false);
+            self.revision += 1;
             self.redo.push(changes);
         }
     }
     pub fn redo(&mut self, session: &mut Session) {
         if let Some(changes) = self.redo.pop() {
             replay(session, &changes, true);
+            self.revision += 1;
             self.undo.push(changes);
         }
     }

@@ -137,6 +137,8 @@ mod tests {
                     },
                 );
                 Shot {
+                    duration_ms: None,
+                    protected: false,
                     video_thumbnail: None,
                     id: i.to_string(),
                     name: i.to_string(),

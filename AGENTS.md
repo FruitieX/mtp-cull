@@ -18,8 +18,11 @@ directory.
 | File | Responsibility |
 | --- | --- |
 | `cli.rs`, `commands/` | Command-line arguments and the list/copy subcommands; no subcommand starts the UI |
-| `app.rs` | UI orchestration, source picker, filters, filmstrip and dialogs |
-| `ai.rs`, `app/ai_dialog.rs` | Vision requests, pass scope, confidence filtering and suggestion review |
+| `app.rs`, `app/actions.rs`, `app/sources.rs` | UI orchestration, review commands and source events |
+| `app/toolbar.rs`, `app/workspace.rs`, `app/dialogs.rs`, `app/tasks.rs` | Controls, burst layout, filters, history, settings and diagnostics |
+| `app/import_dialog.rs`, `app/preflight.rs` | Import choices and read-only destination checks |
+| `app/playback.rs`, `media.rs`, `mtp_worker/video.rs` | Local and camera thumbnails, FFmpeg and on-demand playback |
+| `ai.rs`, `ai/comparison.rs`, `app/ai_dialog.rs` | Vision requests, pass scope, confidence filtering and suggestion review |
 | `theme.rs` | Dark palette, shared spacing, grouped controls and panel styling |
 | `review.rs` | Metadata index, pairing, linking, decisions and undo/redo |
 | `review_commands.rs` | Configurable command registry, exact shortcut matching and conflicts |

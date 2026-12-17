@@ -244,6 +244,7 @@ mod tests {
             strength: Strength::Strict,
             one_burst: true,
             minimum: 67,
+            reject_minimum: Some(93),
         };
         {
             let store = Store::at(path.clone()).unwrap();

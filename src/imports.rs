@@ -18,6 +18,35 @@ pub struct ImportOperation {
     pub text: String,
     pub progress: f32,
 }
+pub fn plan(
+    assets: &[Asset],
+    destinations: &ImportPaths,
+) -> Result<Vec<(RemoteAsset, std::path::PathBuf)>> {
+    let shots = assets
+        .iter()
+        .map(|a| RemoteShot {
+            id: a.id.clone(),
+            stem: a.name.clone(),
+            assets: vec![RemoteAsset {
+                object_id: a.id.clone(),
+                name: a.name.clone(),
+                kind: match a.kind {
+                    Kind::Jpeg => MtpMediaKind::Jpeg,
+                    Kind::Raw => MtpMediaKind::Raw,
+                    Kind::Video => MtpMediaKind::Video,
+                    Kind::Other => MtpMediaKind::Heif,
+                },
+                size: a.size,
+                preview_path: a.path.clone(),
+                source_path: a.name.clone(),
+                modified: None,
+                cache_key: a.key.clone(),
+                protected: false,
+            }],
+        })
+        .collect::<Vec<_>>();
+    plan_import(shots, destinations).map_err(|error| eyre!(error))
+}
 pub fn start(assets: Vec<Asset>, destinations: ImportPaths) -> ImportOperation {
     let cancel = Arc::new(AtomicBool::new(false));
     let thread_cancel = cancel.clone();
@@ -30,30 +59,7 @@ pub fn start(assets: Vec<Asset>, destinations: ImportPaths) -> ImportOperation {
     };
     std::thread::spawn(move || {
         let result: Result<(usize, usize)> = (|| {
-            let shots = assets
-                .iter()
-                .map(|a| RemoteShot {
-                    id: a.id.clone(),
-                    stem: a.name.clone(),
-                    assets: vec![RemoteAsset {
-                        object_id: a.id.clone(),
-                        name: a.name.clone(),
-                        kind: match a.kind {
-                            Kind::Jpeg => MtpMediaKind::Jpeg,
-                            Kind::Raw => MtpMediaKind::Raw,
-                            Kind::Video => MtpMediaKind::Video,
-                            Kind::Other => MtpMediaKind::Heif,
-                        },
-                        size: a.size,
-                        preview_path: a.path.clone(),
-                        source_path: a.name.clone(),
-                        modified: None,
-                        cache_key: a.key.clone(),
-                        protected: false,
-                    }],
-                })
-                .collect::<Vec<_>>();
-            let plan = plan_import(shots, &destinations).map_err(|error| eyre!(error))?;
+            let plan = plan(&assets, &destinations)?;
             let total = plan.iter().map(|(a, _)| a.size).sum::<u64>();
             let mut completed = 0;
             let mut copied = 0;

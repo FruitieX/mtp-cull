@@ -20,7 +20,7 @@ impl MtpMediaKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ImportPaths {
     pub pictures: Option<PathBuf>,
     pub raw: Option<PathBuf>,

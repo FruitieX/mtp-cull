@@ -120,6 +120,26 @@ thumbnail and choose **Select burst** to select its visible members. This
 works locally without an AI scan. Settings → Review controls the time and
 similarity limits. Shots without timestamps use a stricter visual match.
 
+**Collapse** shows one representative per burst. Keeps come first, then
+undecided frames ahead of rejects, with AI picks and quality breaking ties.
+Double-click a burst to expand it or right-click **Compare burst at 100%**
+to pin a reference, enable focus peaking and step through the other frames
+with shared zoom and pan. **Select burst** expands the group before selection.
+Ctrl+A acts on visible thumbnails, so expand first to include hidden members.
+
+Click a segment of the decision bar to toggle its filter. **More → Review
+history** lists changes in this session. Click an entry to undo through that
+change. F11 hides the controls until you move the pointer to a window edge.
+**More → Performance and cache** shows resource use and task diagnostics.
+
+In **Import**, the unreviewed counts link back to the corresponding media.
+Enable **Confirm before skipping unreviewed files** in Settings for an extra
+check. **Preview import** checks destination paths, conflicts and space without
+writing. **Find duplicates** also hashes matching-size files under the chosen
+destination roots, including earlier imports under different names. It can
+take time on network drives. Only readable originals can be compared before
+import. Matches stay selected for you to review. Copy-time checks still run.
+
 Choose **Position > Bottom / Left / Right** above the thumbnails to move the reel;
 **Ctrl+Shift+G** cycles the three positions. Settings > Review also controls placement.
 A single strip runs left/right at the bottom and top/bottom on either side.
@@ -171,8 +191,12 @@ JPEG companions where available. For MTP videos without a companion, the
 filmstrip, grid and viewer use the device's JPEG thumbnail if available.
 Otherwise, with FFmpeg on PATH (included in the Nix package), the worker
 reads up to the first 16 MiB to extract a still. Some videos need metadata
-or frames beyond this limit and will show “No thumbnail”. Native RAF
-decoding and video playback are outside this version.
+or frames beyond this limit and will show “No thumbnail”. Thumbnails for camera
+videos with stable metadata can be reused across sessions. Local folders
+also get background video thumbnails. Use **Play video** for silent playback
+and scrubbing with FFmpeg and ffprobe. On a camera, **Download temporary copy
+and play** retrieves the whole clip on demand. Allow enough temporary space.
+Native RAF decoding remains unavailable.
 
 Review decisions, destinations, shortcuts, cache settings and comparison position
 persist locally. Reopen the same source to resume. Changed files require review
@@ -185,6 +209,8 @@ in the database but are not automatically migrated to metadata-based sessions.
 In **More → Settings → AI culling**, enter an OpenAI-compatible API base URL
 (such as `https://example.com/v1`) or the full Chat Completions URL and a vision
 model ID. The model must accept multiple JPEG data URLs and return JSON.
+Optional **Photographer preferences** are sent with the previews. Describe
+what matters for this shoot, such as sharp eyes or distinct expressions.
 The optional bearer key stays in memory by default. **Remember API key on this
 device** saves it in plain text in the SQLite settings database. Anyone with
 access to that database or its backups can read it. Changing the endpoint clears
@@ -205,7 +231,10 @@ The app uses the launcher key only when the endpoint matches and no saved key ex
    readily the model rejects photos.
 3. Choose **Start scan**. You can keep reviewing while the scan runs. Changing
    the selection or media filter leaves the running scan alone. **Cancel scan**
-   in the bottom progress bar discards the scan without undoing manual edits.
+   under **Background tasks** stops further work. Completed groups and batches
+   are saved as they finish, even if a later request fails. To resume, select
+   the photos again and start another scan. Already scored photos are skipped
+   unless you opt to rescan scored unreviewed photos.
 
    The worker groups similar captures using the burst
    interval and similarity distance in Settings → Review, even when reel grouping
@@ -220,14 +249,16 @@ The app uses the launcher key only when the endpoint matches and no saved key ex
    comparison. Only the final round can award Keep. Eliminated shots without
    an explicit Reject stay unreviewed. Repeated comparisons can incur additional
    provider charges. Cancelling cannot recall an in-flight request.
-4. On completion, the reel shows each photo’s confidence and the viewer
+4. As scores arrive, the reel shows each photo’s confidence and the viewer
    shows its suggested decision. When the model supplies a short explanation,
    it appears below the viewer status and in the thumbnail tooltip. It stays
    with the original suggestion across threshold changes and sessions.
-   The app marks Keep and Reject suggestions
-   at or above the last confidence threshold (initially 80%). Undo reverses
-   the completed scan in one step. The scores are model estimates.
-5. Select scored shots and drag **AI confidence** in the toolbar at any time,
+   Hover for available quality, sharpness, exposure, composition and expression
+   estimates. Quality ranks frames within a comparison. Confidence describes
+   how sure the model was about its decision. **Needs review** shows unresolved
+   AI suggestions, **Close calls** shows scores within five points of their
+   threshold, and **Disagreements** shows differing manual choices.
+5. Select scored shots and adjust the **AI Keep** and **AI Reject** sliders at any time,
    including after reopening the session. Raising the threshold returns weaker
    suggestions to Unreviewed. Lowering it restores their proposed Keep or Reject.
    Model abstentions stay unreviewed. Ctrl+Z reverses one drag. Decision filters
@@ -237,12 +268,13 @@ Manual choices, including edits during a scan, take priority. Right-click
 a selection and choose **Use AI scores** to return overridden shots to slider
 control. Scores, overrides and thresholds are saved with matching review
 records. Older sessions without scores need a scan to enable the slider.
-The next scan remembers the policy, strictness, grouping and last threshold.
+The next scan remembers the policy, strictness, grouping and both thresholds.
 
-Only unreviewed targets with an available JPEG and no pairing conflict qualify.
-Wait for camera staging to finish to include all eligible camera shots. Normal
+Only unreviewed targets with a JPEG and no pairing conflict qualify.
+Camera scans can start during staging. The trailing burst waits for further
+frames, and **One burst** waits for the entire selection. Normal
 JPEG/RAW linking applies. In an unlinked RAW view the model judges the paired
-JPEG and the decision applies to the RAW. A failed pass changes no decisions.
+JPEG and the decision applies to the RAW.
 AI culling never deletes or imports files.
 
 ## Import presets (without culling)
@@ -302,10 +334,11 @@ the command palette. Tab/Enter/Space also operate focused UI controls.
 | Keep / reject visible images | Ctrl+Shift+K / Ctrl+Backspace |
 | Burst grouping / previous-next burst | Ctrl+B / Ctrl+PageUp-PageDown |
 | Open folder / camera / import | Ctrl+O / Ctrl+M / Ctrl+I |
+| Fullscreen / leave fullscreen | F11 / Escape |
 | Pause staging / retry / cancel | Ctrl+Space / F5 / Escape |
 
 Global shortcuts yield to text input and dialogs. Escape closes an idle dialog;
-outside a dialog it cancels an operation or pauses staging.
+outside a dialog it exits fullscreen first, then cancels an operation or pauses staging.
 Existing old default Keep/Reject and bulk-Keep bindings migrate to the new defaults;
 custom bindings are preserved.
 

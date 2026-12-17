@@ -992,15 +992,15 @@ impl Smoke {
         );
         for (name, image) in screenshots {
             let rgba = image
-                .pixels
+                .pixels()
                 .iter()
                 .flat_map(|p| p.to_array())
                 .collect::<Vec<_>>();
             image::save_buffer(
                 self.root.join(format!("{name}.png")),
                 &rgba,
-                image.size[0] as u32,
-                image.size[1] as u32,
+                image.resolution()[0] as u32,
+                image.resolution()[1] as u32,
                 image::ColorType::Rgba8,
             )?;
             self.received.insert(name);
@@ -1105,6 +1105,39 @@ impl Smoke {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             0 => {
+                self.key(egui::Key::F11, egui::Modifiers::NONE);
+                self.step = 80;
+                self.frames = 0;
+            }
+            80 => {
+                if !app.workspace.fullscreen {
+                    bail!("F11 did not enter fullscreen");
+                }
+                self.key(egui::Key::Escape, egui::Modifiers::NONE);
+                self.step = 81;
+                self.frames = 0;
+            }
+            81 => {
+                if app.workspace.fullscreen {
+                    bail!("Escape did not leave fullscreen");
+                }
+                app.command(Command::Jpeg);
+                app.command(Command::FilterUnreviewed);
+                app.command(Command::SelectAll);
+                if app.visible.len() < 3 {
+                    bail!("missing unreviewed fixtures");
+                }
+                app.command(Command::Reject);
+                if !app.visible.is_empty() {
+                    bail!("batch reject left unreviewed photos");
+                }
+                app.command(Command::Undo);
+                if app.visible.len() < 3 {
+                    bail!("batch undo did not restore photos");
+                }
+                app.clear_filters();
+                app.selected = 0;
+                app.reel_selection.single(0);
                 if app.session.as_ref().is_none_or(|s| s.shots.len() < 3) {
                     bail!("smoke requires at least three paired photos");
                 }

@@ -18,7 +18,6 @@ use std::{
 pub(super) struct Assessment {
     #[serde(flatten)]
     pub rating: Rating,
-    pub quality: Option<u8>,
 }
 
 type Photo = (usize, PathBuf);
@@ -89,7 +88,9 @@ fn compare(
             let ratings = ask(batch, result.len())?;
             ensure!(
                 ratings.len() == batch.len()
-                    && ratings.iter().all(|r| r.quality.is_some_and(|q| q <= 100)),
+                    && ratings
+                        .iter()
+                        .all(|r| r.rating.quality.is_some_and(|q| q <= 100)),
                 "Expected a quality score from 0 to 100 for every burst frame."
             );
             let mut ranked: Vec<_> = batch.iter().copied().zip(ratings).collect();
@@ -99,7 +100,7 @@ fn compare(
                 std::cmp::Reverse((
                     r.rating.decision == Decision::Keep,
                     r.rating.decision != Decision::Reject,
-                    r.quality,
+                    r.rating.quality,
                 ))
             });
             for (rank, (position, assessment)) in ranked.into_iter().enumerate() {
@@ -136,7 +137,7 @@ fn compare(
 pub(super) fn cull(
     photos: &[Photo],
     options: Options,
-    grouping: (i64, u32),
+    grouping: super::Grouping,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<Event>,
     mut ask: impl FnMut(&[usize], bool) -> Result<Vec<Assessment>>,
@@ -144,14 +145,30 @@ pub(super) fn cull(
     let mut changes = Vec::new();
     let mut done = 0;
     let mut requests = 0;
-    let groups = groups(photos, options.one_burst, grouping, cancel, |n| {
+    let groups = groups(photos, options.one_burst, grouping.limits, cancel, |n| {
         let _ = tx.send(Event::Phase(format!(
             "Finding bursts · {n} of {} previews",
             photos.len()
         )));
     })?;
-    for (burst, group) in groups {
+    for (burst, mut group) in groups {
+        // Do not crown a winner while the camera could still deliver more
+        // frames from the trailing burst. Carry its members into the next job.
+        if grouping.more_coming && group.last() == Some(&(photos.len() - 1)) {
+            if burst {
+                continue;
+            }
+            group.pop();
+        }
         let size = group.len();
+        let checkpoint = |slice: &[(usize, Rating)]| {
+            tx.send(Event::Scored(
+                slice
+                    .iter()
+                    .map(|(i, r)| (photos[*i].0, r.clone()))
+                    .collect(),
+            ))
+        };
 
         if burst {
             let results = compare(group, options.policy, |batch, completed| {
@@ -162,6 +179,7 @@ pub(super) fn cull(
                 )))?;
                 ask(batch, true)
             })?;
+            checkpoint(&results)?;
             changes.extend(results);
             done += size;
             tx.send(Event::Progress(done))?;
@@ -174,6 +192,7 @@ pub(super) fn cull(
                 for (&position, assessment) in batch.iter().zip(ask(batch, false)?) {
                     changes.push((position, assessment.rating));
                 }
+                checkpoint(&changes[done..])?;
                 done += batch.len();
                 tx.send(Event::Progress(done))?;
             }
@@ -195,8 +214,9 @@ mod tests {
                 decision,
                 confidence: 100 - quality,
                 reason: None,
+                quality: Some(quality),
+                indicators: None,
             },
-            quality: Some(quality),
         }
     }
 
@@ -218,6 +238,26 @@ mod tests {
         assert_eq!(
             groups,
             [(true, vec![0, 1, 2]), (true, vec![3, 4]), (false, vec![5])]
+        );
+        let (tx, _rx) = mpsc::channel();
+        let results = cull(
+            &photos[..5],
+            Options::default(),
+            super::super::Grouping {
+                limits: (2000, 8),
+                more_coming: true,
+            },
+            &AtomicBool::new(false),
+            &tx,
+            |batch, _| Ok(batch.iter().map(|_| scored(Decision::Reject, 20)).collect()),
+        )
+        .unwrap();
+        let mut indices: Vec<_> = results.iter().map(|r| r.0).collect();
+        indices.sort();
+        assert_eq!(
+            indices,
+            [0, 1, 2],
+            "the trailing burst still needs its remaining frames"
         );
     }
 
@@ -265,7 +305,10 @@ mod tests {
                     policy,
                     ..Default::default()
                 },
-                (2000, 8),
+                super::super::Grouping {
+                    limits: (2000, 8),
+                    more_coming: false,
+                },
                 &AtomicBool::new(false),
                 &tx,
                 |batch, burst| {
@@ -333,9 +376,10 @@ mod tests {
         assert!(
             compare(vec![0, 1], Policy::Best, |_, _| Ok(vec![
                 scored(Decision::Reject, 5),
-                Assessment {
-                    quality: None,
-                    ..scored(Decision::Keep, 95)
+                {
+                    let mut a = scored(Decision::Keep, 95);
+                    a.rating.quality = None;
+                    a
                 }
             ]))
             .is_err()

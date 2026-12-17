@@ -2,6 +2,7 @@ use eframe::egui;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command {
+    Fullscreen,
     Bursts,
     NextBurst,
     PreviousBurst,
@@ -86,6 +87,12 @@ pub struct Spec {
     pub key: &'static str,
 }
 pub const COMMANDS: &[Spec] = &[
+    Spec {
+        command: Command::Fullscreen,
+        id: "fullscreen",
+        label: "Distraction-free fullscreen",
+        key: "F11",
+    },
     Spec {
         command: Command::Bursts,
         id: "bursts",

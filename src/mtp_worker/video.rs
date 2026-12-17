@@ -1,6 +1,6 @@
 //! Camera video previews stay separate from verified originals and import plans.
 use super::runtime::Backend;
-use color_eyre::eyre::{Result, bail, ensure, eyre};
+use color_eyre::eyre::{Result, bail, ensure};
 use std::io::{Read, Seek, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,41 +9,78 @@ use std::time::{Duration, Instant};
 pub(super) const MAX_THUMBNAIL: usize = 4 * 1024 * 1024;
 const PREFIX_LIMIT: u32 = 16 * 1024 * 1024;
 
+pub(super) struct Thumbnail {
+    pub path: std::path::PathBuf,
+    pub duration_ms: Option<u64>,
+    _temporary: Option<tempfile::TempPath>,
+}
+
 pub(super) fn thumbnail(
     backend: &impl Backend,
-    id: &str,
+    asset: &super::RemoteAsset,
     cancel: &AtomicBool,
-) -> Result<tempfile::TempPath> {
-    let bytes = match backend.video_thumbnail(id) {
-        Ok(data) if is_jpeg(&data) => data,
+) -> Result<Thumbnail> {
+    let path = backend
+        .cache_directory()
+        .filter(|_| asset.modified.is_some() && !asset.cache_key.starts_with("ephemeral-"))
+        .map(|dir| super::staging::path(dir, asset).with_extension("thumb.jpg"));
+    if let Some(path) = &path
+        && let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.is_file()
+        && meta.len() <= MAX_THUMBNAIL as u64
+        && let Ok(bytes) = std::fs::read(path)
+        && is_jpeg(&bytes)
+    {
+        let duration_ms = std::fs::read_to_string(path.with_extension("json"))
+            .ok()
+            .and_then(|s| s.parse().ok());
+        return Ok(Thumbnail {
+            path: path.clone(),
+            duration_ms,
+            _temporary: None,
+        });
+    }
+    let id = &asset.object_id;
+    let (bytes, duration_ms) = match backend.video_thumbnail(id) {
+        Ok(data) if is_jpeg(&data) => (data, None),
         _ => {
             ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
-            // Resolve before requesting any video data. Never search the current directory.
-            let ffmpeg = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| {
-                    dir.join(if cfg!(windows) {
-                        "ffmpeg.exe"
-                    } else {
-                        "ffmpeg"
-                    })
-                })
-                .find(|path| path.is_file())
-                .ok_or_else(|| eyre!("FFmpeg unavailable"))?;
+            let ffmpeg = crate::media::tool("ffmpeg")?;
             let prefix = backend.video_prefix(id, PREFIX_LIMIT)?;
-            extract(&ffmpeg, &prefix, cancel)?
+            extract(ffmpeg, &prefix, cancel)?
         }
     };
-    let mut file = tempfile::Builder::new().suffix(".jpg").tempfile()?;
-    file.write_all(&bytes)?;
-    Ok(file.into_temp_path())
+    if let Some(path) = path {
+        let parent = path.parent().unwrap();
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(&bytes)?;
+        file.persist(&path)?;
+        if let Some(ms) = duration_ms {
+            let mut sidecar = tempfile::NamedTempFile::new_in(parent)?;
+            write!(sidecar, "{ms}")?;
+            sidecar.persist(path.with_extension("json"))?;
+        }
+        Ok(Thumbnail {
+            path,
+            duration_ms,
+            _temporary: None,
+        })
+    } else {
+        let mut file = tempfile::Builder::new().suffix(".jpg").tempfile()?;
+        file.write_all(&bytes)?;
+        Ok(Thumbnail {
+            path: file.path().into(),
+            duration_ms,
+            _temporary: Some(file.into_temp_path()),
+        })
+    }
 }
 
 fn is_jpeg(bytes: &[u8]) -> bool {
     bytes.len() <= MAX_THUMBNAIL && bytes.starts_with(&[0xff, 0xd8, 0xff])
 }
 
-fn extract(ffmpeg: &std::path::Path, prefix: &[u8], cancel: &AtomicBool) -> Result<Vec<u8>> {
+fn extract(mut cmd: Command, prefix: &[u8], cancel: &AtomicBool) -> Result<(Vec<u8>, Option<u64>)> {
     ensure!(
         !prefix.is_empty() && prefix.len() <= PREFIX_LIMIT as usize,
         "Invalid video prefix"
@@ -53,23 +90,11 @@ fn extract(ffmpeg: &std::path::Path, prefix: &[u8], cancel: &AtomicBool) -> Resu
     let mut input = tempfile::NamedTempFile::new()?;
     input.write_all(prefix)?;
     let mut output = tempfile::tempfile()?;
-    let mut cmd = Command::new(ffmpeg);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
     let mut child = cmd
         .args([
             "-nostdin",
-            "-v",
-            "error",
             "-threads",
             "2",
-            "-protocol_whitelist",
-            "file",
-            "-format_whitelist",
-            "mov,matroska,avi,asf,flv",
             "-max_pixels",
             "100000000",
             "-i",
@@ -114,7 +139,7 @@ fn extract(ffmpeg: &std::path::Path, prefix: &[u8], cancel: &AtomicBool) -> Resu
         .take(MAX_THUMBNAIL as u64 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(is_jpeg(&bytes), "No usable video frame");
-    Ok(bytes)
+    Ok((bytes, crate::media::duration(input.path())))
 }
 
 #[cfg(test)]
@@ -145,8 +170,8 @@ mod tests {
             return;
         };
         assert!(result.status.success());
-        let bytes = extract(
-            "ffmpeg".as_ref(),
+        let (bytes, _) = extract(
+            crate::media::tool("ffmpeg").unwrap(),
             &std::fs::read(path).unwrap(),
             &AtomicBool::new(false),
         )

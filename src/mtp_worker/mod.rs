@@ -6,6 +6,12 @@ mod runtime;
 #[cfg(any(windows, target_os = "linux", test))]
 mod staging;
 #[cfg(any(windows, target_os = "linux", test))]
+pub(crate) use staging::usage as cache_usage;
+#[cfg(not(any(windows, target_os = "linux", test)))]
+pub(crate) fn cache_usage() -> Result<[u64; 3]> {
+    Ok([0; 3])
+}
+#[cfg(any(windows, target_os = "linux", test))]
 mod video;
 
 #[cfg(target_os = "linux")]
@@ -164,6 +170,10 @@ pub enum MtpRequest {
         paused: bool,
         disk_limit: u64,
     },
+    PrepareVideo {
+        object_id: String,
+        directory: std::sync::Arc<tempfile::TempDir>,
+    },
     ImportAssets {
         object_ids: Vec<String>,
         destinations: ImportPaths,
@@ -191,7 +201,12 @@ pub enum MtpEvent {
         folders: Vec<SourceFolder>,
     },
     SessionScanned(RemoteSession),
+    VideoReady {
+        object_id: String,
+        path: PathBuf,
+    },
     VideoThumbnail {
+        duration_ms: Option<u64>,
         shot_id: String,
         path: Option<PathBuf>,
     },

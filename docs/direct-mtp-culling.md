@@ -21,6 +21,20 @@ invalidates old results. Native OS/driver calls may block and cannot be forcibly
 interrupted. Closing the UI signals cancellation without waiting indefinitely for
 a blocked native call; the worker releases handles when that call returns.
 
+## Video and AI review
+
+Both camera backends share thumbnail extraction. A stable video cache key
+allows reuse of a JPEG thumbnail and optional duration. Otherwise the worker
+keeps a temporary preview. The fallback reads at most 16 MiB when a device
+has no usable JPEG thumbnail. Playback is a separate user action. The camera
+worker copies one explicit video into a temporary directory, and a decoder
+thread reads it locally. Playback does not change import choices.
+
+AI scoring consumes staged JPEGs in selection order without opening a second
+camera connection. Completed groups are saved incrementally. The last group
+of a partial input stays pending to avoid picking a winner before the next
+frame arrives. A new scan skips scored files by default.
+
 ## Persistence and quota
 
 Staging lives in the per-user application data directory under `mtp-staging/`.

@@ -3,7 +3,17 @@ use crate::ai::{self, Changes, Event, Job, Policy, Strength};
 use std::{path::PathBuf, sync::mpsc::TryRecvError, time::Duration};
 
 pub(super) struct Scan {
-    job: Job,
+    job: Option<Job>,
+    pending: Vec<usize>,
+    options: ai::Options,
+    config: ai::Config,
+    key: String,
+    grouping: (i64, u32),
+    started: std::time::Instant,
+    completed: usize,
+    wait_for: usize,
+    total: usize,
+    revision: Option<u64>,
     filter: Option<Kind>,
     linked: bool,
     pub(super) edited: std::collections::HashSet<String>,
@@ -32,6 +42,13 @@ impl App {
         }
         ui.label("Vision model ID");
         ui.text_edit_singleline(&mut config.model);
+        ui.label("Photographer preferences");
+        ui.add(
+            egui::TextEdit::multiline(&mut config.instructions)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text("Prefer candid expressions and sharp eyes…"),
+        );
         ui.label("API key (optional)");
         ui.add(egui::TextEdit::singleline(&mut self.draft_api_key).password(true));
         let mut remember = config.saved_key.is_some();
@@ -51,6 +68,12 @@ impl App {
     }
 
     pub(super) fn ai_photos(&self) -> Vec<(usize, PathBuf)> {
+        self.ai_targets()
+            .into_iter()
+            .filter_map(|i| Some((i, self.session.as_ref()?.shots[i].preview()?.to_owned())))
+            .collect()
+    }
+    fn ai_targets(&self) -> Vec<usize> {
         let Some(session) = &self.session else {
             return vec![];
         };
@@ -62,12 +85,18 @@ impl App {
                 let shot = &session.shots[i];
                 let kind = shot.review_kind(self.media_filter);
                 if !matches!(kind, Kind::Jpeg | Kind::Raw)
+                    || !shot.has(Kind::Jpeg)
+                    || (!self.include_scored
+                        && shot
+                            .review_asset(self.media_filter, self.settings.link_raw)?
+                            .ai
+                            .is_some())
                     || shot.conflict()
                     || shot.decision(kind, self.settings.link_raw) != Decision::Unreviewed
                 {
                     return None;
                 }
-                Some((i, shot.preview()?.to_owned()))
+                Some(i)
             })
             .collect()
     }
@@ -76,7 +105,13 @@ impl App {
         let Some(mut options) = self.ai_setup.take() else {
             return;
         };
+        ui.checkbox(
+            &mut self.include_scored,
+            "Rescan previously scored unreviewed photos",
+        )
+        .on_hover_text("Leave off to resume. Completed groups are saved as the scan progresses.");
         let photos = self.ai_photos();
+        let targets = self.ai_targets();
         let config = &self.settings.ai;
         let ready = config.url().is_ok() && !config.model.trim().is_empty();
         let mut close = false;
@@ -85,8 +120,8 @@ impl App {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.strong("AI culling");
-            ui.label(format!("{} eligible of {} selected",photos.len(),self.reel_selection.indices.len()))
-                .on_hover_text("Unreviewed targets with available JPEGs and no pairing conflicts. Wait for staging to include more photos.");
+            ui.label(format!("{} eligible · {} ready",targets.len(),photos.len()))
+                .on_hover_text("Selected unreviewed targets with JPEGs and no pairing conflicts. Camera previews join as they arrive. One burst waits for the full selection.");
             for (policy,label,help) in [
                 (Policy::Adaptive,"Adaptive","One best frame, plus up to two distinct moments per burst"),
                 (Policy::Best,"Best only","At most one usable frame per burst"),
@@ -102,7 +137,7 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            start=ui.add_enabled(ready&&!photos.is_empty(),egui::Button::new("Start scan")).clicked();
+            start=ui.add_enabled(ready&&!targets.is_empty(),egui::Button::new("Start scan")).clicked();
             close=ui.button("Close").clicked();
             settings=ui.button("AI settings…").clicked();
             if ready {
@@ -115,17 +150,22 @@ impl App {
         if start {
             self.message = None;
             options.minimum = self.settings.ai_options.minimum;
+            options.reject_minimum = self.settings.ai_options.reject_minimum;
             self.settings.ai_options = options;
             self.draft_settings.ai_options = options;
             self.store.save_settings(&self.settings);
             self.ai_scan = Some(Scan {
-                job: Job::start(
-                    self.settings.ai.clone(),
-                    self.api_key.clone(),
-                    options,
-                    photos,
-                    (self.settings.burst_window_ms, self.settings.burst_distance),
-                ),
+                job: None,
+                total: targets.len(),
+                pending: targets,
+                completed: 0,
+                wait_for: ai::BATCH,
+                started: std::time::Instant::now(),
+                revision: None,
+                options,
+                config: self.settings.ai.clone(),
+                key: self.api_key.clone(),
+                grouping: (self.settings.burst_window_ms, self.settings.burst_distance),
                 filter: self.media_filter,
                 linked: self.settings.link_raw,
                 edited: Default::default(),
@@ -140,30 +180,93 @@ impl App {
     }
 
     pub(super) fn poll_ai(&mut self, ctx: &egui::Context) {
-        let Some(scan) = &mut self.ai_scan else {
+        let Some(mut scan) = self.ai_scan.take() else {
             return;
         };
         ctx.request_repaint_after(Duration::from_millis(150));
-        // A completion must never join a slider transaction or change a pending import.
         if self.history.adjusting() || self.import_open {
+            self.ai_scan = Some(scan);
             return;
         }
-        let result = loop {
-            match scan.job.events.try_recv() {
-                Ok(Event::Phase(phase)) => scan.job.phase = phase,
-                Ok(Event::Progress(done)) => scan.job.done = done,
-                Ok(Event::Done(result)) => break result,
-                Err(TryRecvError::Disconnected) => {
-                    break Err(color_eyre::eyre::eyre!("AI worker stopped."));
+        if let Some(job) = &mut scan.job {
+            loop {
+                match job.events.try_recv() {
+                    Ok(Event::Phase(phase)) => job.phase = phase,
+                    Ok(Event::Progress(done)) => job.done = done,
+                    Ok(Event::Scored(changes)) => {
+                        scan.completed += changes.len();
+                        let before = self.history.revision;
+                        self.apply_scan(changes, scan.filter, scan.linked, &scan.edited);
+                        if self.history.revision != before {
+                            self.history.merge_scan(scan.revision);
+                            scan.revision = Some(self.history.revision);
+                        }
+                        self.message = None;
+                    }
+                    Ok(Event::Done(Ok(results))) => {
+                        let finished: std::collections::HashSet<_> =
+                            results.iter().map(|(i, _)| *i).collect();
+                        scan.pending.retain(|i| !finished.contains(i));
+                        let deferred = job.total - results.len();
+                        scan.wait_for = deferred + ai::BATCH.max(deferred);
+                        scan.job = None;
+                        break;
+                    }
+                    Ok(Event::Done(Err(error))) => {
+                        self.error = Some(format!(
+                            "AI scan stopped. {} scores saved. {error}",
+                            scan.completed
+                        ));
+                        return;
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        self.error = Some("AI worker stopped. Completed scores retained.".into());
+                        return;
+                    }
+                    Err(TryRecvError::Empty) => break,
                 }
-                Err(TryRecvError::Empty) => return,
             }
-        };
-        let scan = self.ai_scan.take().unwrap();
-        match result {
-            Err(error) => self.error = Some(format!("AI scan failed. No results applied. {error}")),
-            Ok(changes) => self.apply_scan(changes, scan.filter, scan.linked, &scan.edited),
         }
+        if scan.job.is_none() {
+            let Some(session) = self.session.as_ref() else {
+                return;
+            };
+            if scan.pending.is_empty() {
+                self.message = Some(format!(
+                    "AI scan complete · {} scored · Select photos to adjust confidence",
+                    scan.completed
+                ));
+                return;
+            }
+            if scan
+                .pending
+                .iter()
+                .any(|&i| self.preview_failures.contains(&session.shots[i].id))
+            {
+                self.error=Some("AI scan stopped at an unavailable JPEG. Retry previews, then resume on unscored photos.".into());
+                return;
+            }
+            // Keep selection order stable while the camera prioritizes the current viewport.
+            let photos: Vec<_> = scan
+                .pending
+                .iter()
+                .map_while(|&i| Some((i, session.shots[i].preview()?.to_owned())))
+                .collect();
+            let more_coming = photos.len() != scan.pending.len();
+            if !more_coming || (!scan.options.one_burst && photos.len() >= scan.wait_for) {
+                scan.job = Some(Job::start(
+                    scan.config.clone(),
+                    scan.key.clone(),
+                    scan.options,
+                    photos,
+                    ai::Grouping {
+                        limits: scan.grouping,
+                        more_coming,
+                    },
+                ));
+            }
+        }
+        self.ai_scan = Some(scan);
     }
 
     pub(super) fn apply_scan(
@@ -176,7 +279,7 @@ impl App {
         let Some(session) = &mut self.session else {
             return;
         };
-        let minimum = self.settings.ai_options.minimum;
+        let options = self.settings.ai_options;
         let mut marked = 0;
         let choices: Vec<_> = changes
             .into_iter()
@@ -186,8 +289,8 @@ impl App {
                     || asset.decision != Decision::Unreviewed
                     || asset.ai.as_ref().is_some_and(|c| c.manual);
                 let choice = crate::review::AiChoice {
+                    minimum: options.threshold(rating.decision),
                     rating,
-                    minimum,
                     manual,
                 };
                 let decision = if manual {
@@ -210,25 +313,51 @@ impl App {
         self.refresh_visible();
     }
 
+    pub(super) fn ai_diagnostics(&self) -> String {
+        self.ai_scan.as_ref().map_or_else(
+            || "AI idle".into(),
+            |s| {
+                format!(
+                    "AI · {} / {} images · {:.1}s elapsed",
+                    s.completed,
+                    s.total,
+                    s.started.elapsed().as_secs_f64()
+                )
+            },
+        )
+    }
     pub(super) fn ai_progress(&mut self, ui: &mut egui::Ui) {
         let Some(scan) = &self.ai_scan else { return };
-        let job = &scan.job;
+        let phase = scan.job.as_ref().map_or_else(
+            || "Waiting for camera JPEGs".to_owned(),
+            |j| format!("{} · {}/{}", j.phase, j.done, j.total),
+        );
+        let elapsed = scan.started.elapsed().as_secs_f32();
+        let eta = if scan.completed > 0 {
+            format!(
+                " · {:.1} photos/min · ~{:.0}s left",
+                60.0 * scan.completed as f32 / elapsed,
+                elapsed * (scan.total - scan.completed) as f32 / scan.completed as f32
+            )
+        } else {
+            String::new()
+        };
         let cancel = ui
             .horizontal(|ui| {
                 ui.add(
-                    egui::ProgressBar::new(job.done as f32 / job.total as f32)
+                    egui::ProgressBar::new(scan.completed as f32 / scan.total as f32)
                         .desired_width((ui.available_width() - 105.0).max(80.0))
                         .desired_height(18.0)
-                        .text(format!("AI · {} / {} · {}", job.done, job.total, job.phase)),
+                        .text(format!("AI · {} / {} · {phase}{eta}", scan.completed, scan.total)),
                 );
                 ui.button("Cancel scan")
-                    .on_hover_text("Discard this scan. A request already sent may finish.")
+                    .on_hover_text("Keep completed groups and stop scanning. A request already sent may finish.")
                     .clicked()
             })
             .inner;
         if cancel {
             self.ai_scan = None;
-            self.message = Some("AI scan cancelled".into());
+            self.message = Some("AI scan cancelled · completed scores saved".into());
         }
     }
 
@@ -266,43 +395,50 @@ impl App {
         let selected = &self.reel_selection.indices;
         let filter = self.media_filter;
         let linked = self.settings.link_raw;
-        let mut scores = selected.iter().filter_map(|&index| {
-            session.shots[index]
-                .review_asset(filter, linked)?
-                .ai
-                .as_ref()
-                .filter(|c| !c.manual)
-        });
-        let Some(first) = scores.next() else { return };
-        let mut minimum = first.minimum;
-        let mixed = scores.any(|choice| choice.minimum != minimum);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("AI confidence");
-            let response=ui.add(egui::Slider::new(&mut minimum,0..=100).suffix("%"))
-                .on_hover_text("Adjust selected AI decisions only. Lower scores return to Unreviewed. Undo reverses the whole drag.");
-            if response.changed() {
-                self.history.adjust(session,selected.iter().copied(),filter,linked,minimum);
-            } else if mixed {
-                ui.label("Mixed thresholds");
-            }
-            let mut keep=0;
-            let mut reject=0;
-            let mut total=0;
-            for choice in selected.iter().filter_map(|&i| session.shots[i].review_asset(filter,linked)?.ai.as_ref().filter(|c|!c.manual)) {
-                total+=1;
-                match choice.decision() {
-                    Decision::Keep=>keep+=1,
-                    Decision::Reject=>reject+=1,
-                    Decision::Unreviewed=>{}
+        let mut decisions = [0; 3];
+        let mut sliders = [
+            (Decision::Keep, None, false),
+            (Decision::Reject, None, false),
+        ];
+        for &index in selected {
+            if let Some(choice) = session.shots[index]
+                .review_asset(filter, linked)
+                .and_then(|a| a.ai.as_ref())
+                .filter(|a| !a.manual)
+            {
+                decisions[match choice.decision() {
+                    Decision::Keep => 0,
+                    Decision::Reject => 1,
+                    Decision::Unreviewed => 2,
+                }] += 1;
+                for (decision, first, mixed) in &mut sliders {
+                    if choice.rating.decision == *decision {
+                        *mixed |= *first.get_or_insert(choice.minimum) != choice.minimum;
+                    }
                 }
             }
-            ui.label(format!("{total} scored in selection · {keep} Keep · {reject} Reject · {} Unreviewed",total-keep-reject));
+        }
+        if decisions.iter().sum::<usize>() == 0 {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (decision,minimum,mixed) in sliders {
+                let Some(mut value)=minimum else {continue};
+                ui.label(format!("AI {}",decision.label()));
+                let response=ui.add(egui::Slider::new(&mut value,0..=100).suffix("%")).on_hover_text("Only selected AI suggestions in this category change. Undo reverses the whole drag.");
+                if response.changed() {
+                    let targets:Vec<_>=selected.iter().copied().filter(|&i|session.shots[i].review_asset(filter,linked).and_then(|a|a.ai.as_ref()).is_some_and(|c|c.rating.decision==decision)).collect();
+                    self.history.adjust(session,targets.into_iter(),filter,linked,value);
+                    let opts=&mut self.settings.ai_options;
+                    opts.reject_minimum.get_or_insert(opts.minimum);
+                    if decision==Decision::Keep {opts.minimum=value;} else {opts.reject_minimum=Some(value);}
+                    self.draft_settings.ai_options = *opts;
+                } else if mixed { ui.weak("Mixed"); }
+            }
+            ui.label(format!("{} Keep · {} Reject · {} Unreviewed",decisions[0],decisions[1],decisions[2]));
         });
-        // Keep the filtered reel stable until release, even as its badges change.
         if self.history.adjusting() && !ui.input(|i| i.pointer.primary_down()) {
             self.history.finish();
-            self.settings.ai_options.minimum = minimum;
-            self.draft_settings.ai_options.minimum = minimum;
             self.save();
             self.refresh_visible();
         }

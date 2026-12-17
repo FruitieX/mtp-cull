@@ -102,14 +102,85 @@ pub(super) fn verified(path: &Path, asset: &RemoteAsset) -> Option<String> {
     }
     Some(verification.hash)
 }
+/// Backends only stream bytes. The single worker owns validation, publication
+/// and the session's pointer to a verified JPEG original.
+pub(super) fn preview(
+    session: &mut RemoteSession,
+    directory: &Path,
+    shot_id: String,
+    progress: &mut dyn FnMut(String, u64, u64),
+    cancel: &std::sync::atomic::AtomicBool,
+    copy: impl FnOnce(&RemoteAsset, &Path, &mut dyn FnMut(u64) -> Result<()>) -> Result<String>,
+) -> Result<super::MtpEvent> {
+    let asset = session
+        .shots
+        .iter_mut()
+        .find(|shot| shot.id == shot_id)
+        .and_then(|shot| shot.assets.iter_mut().find(|asset| asset.kind.is_jpeg()))
+        .ok_or_else(|| eyre!("Camera JPEG no longer available"))?;
+    let target = path(directory, asset);
+    if verified(&target, asset).is_none() {
+        discard_invalid(&target)?;
+        let hash = copy(asset, &target, &mut |done| {
+            color_eyre::eyre::ensure!(
+                !cancel.load(std::sync::atomic::Ordering::Relaxed),
+                "Staging cancelled"
+            );
+            progress(asset.name.clone(), done, asset.size);
+            Ok(())
+        })?;
+        record(&target, asset, hash)?;
+    }
+    asset.preview_path = Some(target.clone());
+    Ok(super::MtpEvent::PreviewCached {
+        shot_id,
+        preview_path: Some(target),
+    })
+}
+
+pub(crate) fn usage() -> Result<[u64; 3]> {
+    let mut bytes = [0; 3];
+    for entry in std::fs::read_dir(root()?)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || !entry.file_name().to_str().is_some_and(hex_name) {
+            continue;
+        }
+        for file in std::fs::read_dir(entry.path())? {
+            let file = file?;
+            if !file.file_type()?.is_file()
+                || !(cache_file(&file.path()) || file.file_name() == "session.json")
+            {
+                continue;
+            }
+            let path = file.path();
+            let index = if path.extension().is_some_and(|s| s == "json") {
+                2
+            } else if path
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().ends_with(".thumb"))
+            {
+                1
+            } else {
+                0
+            };
+            bytes[index] += file.metadata()?.len();
+        }
+    }
+    Ok(bytes)
+}
+
 pub(super) fn restore(session: &mut RemoteSession, directory: &Path) -> Result<()> {
     let retained: std::collections::HashSet<_> = session
         .shots
         .iter()
         .flat_map(|s| &s.assets)
-        .filter(|a| a.kind.is_jpeg())
+        .filter(|a| a.kind.is_jpeg() || a.kind == super::MtpMediaKind::Video)
         .flat_map(|a| {
-            let p = path(directory, a);
+            let p = if a.kind.is_jpeg() {
+                path(directory, a)
+            } else {
+                path(directory, a).with_extension("thumb.jpg")
+            };
             [p.clone(), p.with_extension("json")]
         })
         .collect();
@@ -141,7 +212,7 @@ fn hex_name(name: &str) -> bool {
 fn cache_file(path: &Path) -> bool {
     path.file_stem()
         .and_then(|s| s.to_str())
-        .is_some_and(hex_name)
+        .is_some_and(|s| hex_name(s.strip_suffix(".thumb").unwrap_or(s)))
         && path
             .extension()
             .and_then(|s| s.to_str())

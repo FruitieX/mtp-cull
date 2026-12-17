@@ -11,6 +11,9 @@ use std::sync::{
 use std::thread::JoinHandle;
 
 pub(super) trait Backend {
+    fn cache_directory(&self) -> Option<&std::path::Path> {
+        None
+    }
     fn video_thumbnail(&self, object_id: &str) -> Result<Vec<u8>>;
     fn video_prefix(&self, object_id: &str, limit: u32) -> Result<Vec<u8>>;
     fn devices(&mut self) -> Result<Vec<MtpDevice>>;
@@ -125,7 +128,8 @@ impl Worker {
         }
         if matches!(
             request,
-            MtpRequest::ImportAssets { .. }
+            MtpRequest::PrepareVideo { .. }
+                | MtpRequest::ImportAssets { .. }
                 | MtpRequest::StartSession { .. }
                 | MtpRequest::ListFiles { .. }
                 | MtpRequest::CopyFiles { .. }
@@ -206,7 +210,7 @@ fn run<B: Backend>(
                         .assets
                         .iter()
                         .find(|a| a.kind == super::MtpMediaKind::Video)?;
-                    Some((id.clone(), Some(video.object_id.clone())))
+                    Some((id.clone(), Some(video.clone())))
                 })
         });
         let request = if work.is_some() {
@@ -275,6 +279,54 @@ fn run<B: Backend>(
                         cancel.store(false, Ordering::Relaxed);
                     }
                     ("staging", Ok(None))
+                }
+                MtpRequest::PrepareVideo {
+                    object_id,
+                    directory,
+                } => {
+                    let result = (|| -> Result<Option<MtpEvent>> {
+                        let asset = backend
+                            .session()
+                            .and_then(|s| {
+                                s.shots.iter().flat_map(|s| &s.assets).find(|a| {
+                                    a.object_id == object_id && a.kind == super::MtpMediaKind::Video
+                                })
+                            })
+                            .ok_or_else(|| eyre!("Video is no longer available"))?;
+                        let dest = ImportPaths {
+                            pictures: None,
+                            raw: None,
+                            videos: Some(directory.path().to_owned()),
+                            date: chrono::Local::now().date_naive(),
+                            album_name: None,
+                        };
+                        let shot = super::RemoteShot {
+                            id: object_id.clone(),
+                            stem: String::new(),
+                            assets: vec![asset.clone()],
+                        };
+                        let (_, path) = super::plan_import([shot], &dest)
+                            .map_err(|e| eyre!(e))?
+                            .remove(0);
+                        let mut gate = crate::transfer_progress::ProgressGate::new();
+                        backend.import(
+                            vec![object_id.clone()],
+                            dest,
+                            &mut |name, done, total| {
+                                if gate.ready(done, total) {
+                                    send(MtpEvent::Progress {
+                                        operation: "video",
+                                        name,
+                                        done,
+                                        total,
+                                    })
+                                }
+                            },
+                            &cancel,
+                        )?;
+                        Ok(Some(MtpEvent::VideoReady { object_id, path }))
+                    })();
+                    ("video", result)
                 }
                 MtpRequest::ImportAssets {
                     object_ids,
@@ -350,10 +402,12 @@ fn run<B: Backend>(
             if generation != live_generation.load(Ordering::Relaxed) {
                 continue;
             }
-            if let Some(object_id) = video {
-                let path = match super::video::thumbnail(&backend, &object_id, &cancel) {
+            if let Some(asset) = video {
+                let mut duration_ms = None;
+                let path = match super::video::thumbnail(&backend, &asset, &cancel) {
                     Ok(file) => {
-                        let path = file.to_path_buf();
+                        let path = file.path.clone();
+                        duration_ms = file.duration_ms;
                         thumbnails.insert(id.clone(), file);
                         Some(path)
                     }
@@ -366,7 +420,11 @@ fn run<B: Backend>(
                 if events
                     .send(Event {
                         generation,
-                        event: MtpEvent::VideoThumbnail { shot_id: id, path },
+                        event: MtpEvent::VideoThumbnail {
+                            shot_id: id,
+                            path,
+                            duration_ms,
+                        },
                     })
                     .is_err()
                 {
@@ -532,7 +590,11 @@ mod tests {
                         stem: id.clone(),
                         assets: vec![RemoteAsset {
                             object_id: id.clone(),
-                            name: format!("{i}.JPG"),
+                            name: if device == "videos" {
+                                format!("{i}.MP4")
+                            } else {
+                                format!("{i}.JPG")
+                            },
                             kind: if device == "videos" {
                                 MtpMediaKind::Video
                             } else {
@@ -590,11 +652,24 @@ mod tests {
         }
         fn import(
             &mut self,
-            _: Vec<String>,
-            _: ImportPaths,
+            ids: Vec<String>,
+            dest: ImportPaths,
             _: &mut dyn FnMut(String, u64, u64),
             _: &AtomicBool,
         ) -> Result<MtpEvent> {
+            if let Some(session) = self.session.as_ref().filter(|s| s.device_id == "videos") {
+                assert_eq!(ids, ["1"]);
+                assert!(dest.pictures.is_none() && dest.raw.is_none());
+                let shots = session
+                    .shots
+                    .iter()
+                    .filter(|s| ids.contains(&s.id))
+                    .cloned();
+                for (_, path) in super::super::plan_import(shots, &dest).unwrap() {
+                    std::fs::create_dir_all(path.parent().unwrap())?;
+                    std::fs::write(path, b"video data")?;
+                }
+            }
             Ok(MtpEvent::ImportFinished {
                 copied: 0,
                 skipped_existing: 0,
@@ -779,6 +854,35 @@ mod tests {
         }
     }
     #[test]
+    fn playback_downloads_only_the_requested_camera_video_into_temporary_storage() {
+        let (worker, _, _, _) = fixture();
+        worker
+            .send(MtpRequest::StartSession {
+                device_id: "videos".into(),
+                source_folder_ids: vec!["folder".into()],
+                pairing_pattern: super::super::DEFAULT_PAIRING_PATTERN.into(),
+            })
+            .unwrap();
+        until(&worker, |e| matches!(e, MtpEvent::SessionScanned(_)));
+        let directory = Arc::new(tempfile::tempdir().unwrap());
+        worker
+            .send(MtpRequest::PrepareVideo {
+                object_id: "1".into(),
+                directory: directory.clone(),
+            })
+            .unwrap();
+        let MtpEvent::VideoReady { object_id, path } =
+            until(&worker, |e| matches!(e, MtpEvent::VideoReady { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(object_id, "1");
+        assert!(path.starts_with(directory.path()) && path.ends_with("1.MP4"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"video data");
+        drop(directory);
+        assert!(!path.exists());
+    }
+    #[test]
     fn video_thumbnails_skip_original_staging_and_continue_after_missing_resources() {
         let (worker, _, _, previews) = fixture();
         worker
@@ -790,7 +894,7 @@ mod tests {
             .unwrap();
         let mut paths = Vec::new();
         for i in 0..3 {
-            let MtpEvent::VideoThumbnail { shot_id, path } =
+            let MtpEvent::VideoThumbnail { shot_id, path, .. } =
                 until(&worker, |e| matches!(e, MtpEvent::VideoThumbnail { .. }))
             else {
                 unreachable!()

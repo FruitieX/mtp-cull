@@ -6,6 +6,7 @@ mod focus;
 mod image_cache;
 mod import_presets;
 mod imports;
+mod media;
 mod mipmaps;
 // Direct MTP backends exist only on Windows and Linux. Elsewhere the worker is
 // a stub, so the backend-facing types and helpers are intentionally unused.

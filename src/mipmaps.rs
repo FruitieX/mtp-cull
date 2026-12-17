@@ -195,7 +195,7 @@ impl Mipmapper {
         for y in 0..8 {
             for x in 0..8 {
                 if (x + y) % 2 == 1 {
-                    image.pixels[y * 8 + x] = egui::Color32::WHITE;
+                    image.pixels_mut()[y * 8 + x] = egui::Color32::WHITE;
                 }
             }
         }

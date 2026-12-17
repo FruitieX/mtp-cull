@@ -227,82 +227,6 @@ impl WorkerState {
         })
     }
 
-    fn cache_preview(
-        &mut self,
-        shot_id: String,
-        progress: &mut dyn FnMut(String, u64, u64),
-        cancel: &AtomicBool,
-    ) -> Result<MtpEvent> {
-        match self.cache_preview_inner(&shot_id, progress, cancel) {
-            Ok(preview_path) => Ok(MtpEvent::PreviewCached {
-                shot_id,
-                preview_path,
-            }),
-            Err(error) => Ok(MtpEvent::PreviewFailed {
-                shot_id,
-                message: format!("{error:#}"),
-            }),
-        }
-    }
-
-    fn cache_preview_inner(
-        &mut self,
-        shot_id: &str,
-        progress: &mut dyn FnMut(String, u64, u64),
-        cancel: &AtomicBool,
-    ) -> Result<Option<PathBuf>> {
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| eyre!("start an MTP session before caching previews"))?;
-        let asset = session
-            .public
-            .shots
-            .iter()
-            .find(|shot| shot.id == shot_id)
-            .ok_or_else(|| eyre!("MTP shot {:?} is no longer retained", shot_id))?
-            .assets
-            .iter()
-            .find(|asset| asset.kind.is_jpeg())
-            .cloned();
-        let Some(asset) = asset else {
-            return Ok(None);
-        };
-        let path = super::staging::path(&session.cache_directory, &asset);
-        if super::staging::verified(&path, &asset).is_none() {
-            super::staging::discard_invalid(&path)?;
-            let mut input = session
-                .objects
-                .get(&asset.object_id)
-                .ok_or_else(|| eyre!("camera object disappeared"))?
-                .open_read_stream()?;
-            let (_, hash) =
-                copy_reader_verified(&mut input, asset.size, &path, &asset.name, None, |done| {
-                    if cancel.load(Ordering::Relaxed) {
-                        bail!("Staging cancelled");
-                    }
-                    progress(asset.name.clone(), done, asset.size);
-                    Ok(())
-                })?;
-            super::staging::record(&path, &asset, hash)?;
-        }
-        if let Some(shot) = session
-            .public
-            .shots
-            .iter_mut()
-            .find(|shot| shot.id == shot_id)
-            && let Some(preview) = shot
-                .assets
-                .iter_mut()
-                .find(|candidate| candidate.object_id == asset.object_id)
-        {
-            preview.preview_path = Some(path.clone());
-        }
-        Ok(Some(path))
-    }
-}
-
-impl WorkerState {
     fn list_files(
         &mut self,
         device_id: &str,
@@ -468,6 +392,9 @@ impl super::runtime::Backend for WorkerState {
     fn session(&self) -> Option<&RemoteSession> {
         self.session.as_ref().map(|s| &s.public)
     }
+    fn cache_directory(&self) -> Option<&std::path::Path> {
+        self.session.as_ref().map(|s| s.cache_directory.as_path())
+    }
     fn video_prefix(&self, object_id: &str, limit: u32) -> Result<Vec<u8>> {
         let session = self
             .session
@@ -521,7 +448,27 @@ impl super::runtime::Backend for WorkerState {
         progress: &mut dyn FnMut(String, u64, u64),
         cancel: &AtomicBool,
     ) -> Result<MtpEvent> {
-        self.cache_preview(id, progress, cancel)
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| eyre!("No camera session"))?;
+        super::staging::preview(
+            &mut session.public,
+            &session.cache_directory,
+            id,
+            progress,
+            cancel,
+            |asset, path, tick| {
+                let mut input = session
+                    .objects
+                    .get(&asset.object_id)
+                    .ok_or_else(|| eyre!("camera object disappeared"))?
+                    .open_read_stream()?;
+                let (_, hash) =
+                    copy_reader_verified(&mut input, asset.size, path, &asset.name, None, tick)?;
+                Ok(hash)
+            },
+        )
     }
     fn import(
         &mut self,
