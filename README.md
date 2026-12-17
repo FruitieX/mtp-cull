@@ -176,9 +176,12 @@ model ID. The model must accept multiple JPEG data URLs and return JSON.
 The optional bearer key stays in memory for this launch. Changing the endpoint
 clears it. Use a trusted endpoint and HTTPS for remote connections.
 
-1. Ctrl-click shots or Shift-click a range in the reel, then choose **AI cull…**.
-   A multi-selection defaults to **Selected**. Otherwise the pass defaults to
-   **Visible**, respecting filters. Check the eligible count before starting.
+Launchers can supply `MTP_CULL_AI_ENDPOINT` and `MTP_CULL_AI_MODEL` as defaults
+when no endpoint is saved. Inject `MTP_CULL_AI_KEY` from a secret manager.
+The app only uses that key when the endpoint matches the launcher value.
+
+1. Ctrl-click shots, Shift-click a range or press Ctrl+A for all visible shots.
+   Choose **AI cull…** and check the eligible count. Only selected shots are sent.
 2. Choose **Reject only** to leave good shots for manual review, or **Reject and
    pick** to allow Keep suggestions too. Conservative targets obvious failures,
    Balanced also compares near-duplicates, and Strict asks for fewer redundant takes.
@@ -190,8 +193,17 @@ clears it. Use a trusted endpoint and HTTPS for remote connections.
 4. Review the thumbnails and drag **Minimum confidence** (initially 80%) to
    change which suggestions qualify without another request. Scores are the
    model's own estimates, not measured accuracy. Uncheck individual suggestions
-   to skip them. Apply changes only the checked suggestions at or above the
-   threshold. Undo reverses the whole pass in one step.
+   to exclude them from the pass. Apply marks the checked suggestions at or
+   above the threshold and retains lower scores for adjustment. If none qualify,
+   choose **Use scores in reel**.
+5. Select any subset and drag **AI confidence** in the toolbar. Reel decisions
+   update live for selected, scored shots. Raising the threshold returns weaker
+   suggestions to Unreviewed. Lowering it restores their proposed Keep or Reject.
+   Ctrl+Z reverses one drag, including the previous thresholds. Decision filters
+   refresh on release. A manual decision takes that shot out of slider control.
+
+Changing the slider never sends another request. Scores last until the session
+closes. Applied decisions persist as usual.
 
 Only unreviewed targets with an available JPEG and no pairing conflict qualify.
 Wait for camera staging to finish to include all eligible camera shots. Normal

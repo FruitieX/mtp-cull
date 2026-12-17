@@ -84,6 +84,7 @@ mod tests {
                         kind: Kind::Jpeg,
                         size: 1,
                         path: Some(path),
+                        ai: None,
                         decision: Decision::Unreviewed,
                     }],
                 }

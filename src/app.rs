@@ -175,7 +175,19 @@ struct App {
 }
 impl App {
     fn new() -> Result<Self> {
-        Self::with_store(Store::open()?, import_presets::config_path()?)
+        let mut app = Self::with_store(Store::open()?, import_presets::config_path()?)?;
+        // Never forward a launcher-provided key to a different saved endpoint.
+        if let Ok(endpoint) = std::env::var("MTP_CULL_AI_ENDPOINT") {
+            let config = &mut app.settings.ai;
+            if config.endpoint.is_empty() {
+                config.endpoint = endpoint.clone();
+                config.model = std::env::var("MTP_CULL_AI_MODEL").unwrap_or_default();
+            }
+            if config.endpoint == endpoint && config.url().is_ok() {
+                app.api_key = std::env::var("MTP_CULL_AI_KEY").unwrap_or_default();
+            }
+        }
+        Ok(app)
     }
     fn with_store(store: Store, presets_path: PathBuf) -> Result<Self> {
         let settings = store.settings()?;
@@ -1605,9 +1617,7 @@ impl App {
                     self.command(Command::Import);
                 }
                 if self.session.is_some() && ui.button("AI cull…").clicked() {
-                    self.ai = Some(ai_dialog::Dialog::new(
-                        self.reel_selection.indices.len() > 1,
-                    ));
+                    self.ai = Some(ai_dialog::Dialog::new());
                 }
             });
         });
@@ -2607,7 +2617,7 @@ impl eframe::App for App {
         let start = Instant::now();
         let ctx = ui.ctx().clone();
         self.poll();
-        if self.ai.is_none() {
+        if self.ai.is_none() && !self.history.adjusting() {
             self.shortcuts(&ctx);
         }
         self.demands.clear();
@@ -2631,7 +2641,10 @@ impl eframe::App for App {
         self.cache.poll(&pins);
         egui::Panel::top("toolbar")
             .frame(theme::panel())
-            .show(ui, |ui| self.toolbar(ui));
+            .show(ui, |ui| {
+                self.toolbar(ui);
+                self.ai_threshold(ui);
+            });
         egui::Panel::bottom("status")
             .frame(theme::panel().inner_margin(egui::Margin::symmetric(14, 4)))
             .show(ui, |ui| self.status_bar(ui));
@@ -3048,30 +3061,111 @@ mod tests {
         assert_eq!(linked(&app), Decision::Reject);
     }
     #[test]
+    fn ai_drag_changes_only_selected_scored_targets_and_undo_restores_the_whole_gesture() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = fixture_app(root.path());
+        let session = app.session.as_mut().unwrap();
+        let choices = [
+            (Decision::Keep, 75),
+            (Decision::Reject, 90),
+            (Decision::Keep, 85),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (decision, confidence))| {
+            let choice = review::AiChoice {
+                rating: crate::ai::Rating {
+                    decision,
+                    confidence,
+                },
+                minimum: 80,
+            };
+            (i, (choice.decision(), Some(choice)))
+        });
+        app.history.apply_batch(session, choices, None, true);
+        let state = |session: &Session| {
+            session.shots[..3]
+                .iter()
+                .map(|shot| {
+                    let asset = shot.review_asset(None, true).unwrap();
+                    (asset.decision, asset.ai.map(|a| a.minimum))
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = state(session);
+        app.reel_selection.indices = [0, 1].into_iter().collect();
+        for minimum in [60, 95, 70] {
+            app.history.adjust(
+                session,
+                app.reel_selection.indices.iter().copied(),
+                Some(Kind::Raw),
+                true,
+                minimum,
+            );
+            let current = state(session);
+            assert_eq!(current[2], before[2]);
+            assert_eq!(
+                current[0].0,
+                if minimum <= 75 {
+                    Decision::Keep
+                } else {
+                    Decision::Unreviewed
+                }
+            );
+            assert_eq!(
+                current[1].0,
+                if minimum <= 90 {
+                    Decision::Reject
+                } else {
+                    Decision::Unreviewed
+                }
+            );
+            assert_eq!(
+                session.shots[0].decision(Kind::Raw, false),
+                Decision::Unreviewed
+            );
+        }
+        app.history.finish();
+        let after = state(session);
+        app.history.undo(session);
+        assert_eq!(state(session), before);
+        app.history.redo(session);
+        assert_eq!(state(session), after);
+        app.history.apply(session, &[1], None, true, Decision::Keep);
+        app.history.adjust(session, 0..3, None, true, 100);
+        app.history.finish();
+        assert_eq!(state(session)[1], (Decision::Keep, None));
+        app.history.undo(session);
+        app.history.undo(session);
+        assert_eq!(state(session), after);
+    }
+
+    #[test]
     fn ai_scope_respects_selection_filters_staging_and_prior_choices() {
         let root = tempfile::tempdir().unwrap();
         let mut app = fixture_app(root.path());
         app.reel_selection.indices = [0, 2].into_iter().collect();
-        let indices = |app: &App, selected| {
-            app.ai_photos(selected)
+        let indices = |app: &App| {
+            app.ai_photos()
                 .into_iter()
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(indices(&app, true), [0, 2]);
-        assert_eq!(indices(&app, false), [0, 1, 2]);
+        assert_eq!(indices(&app), [0, 2]);
+        app.command(Command::SelectAll);
+        assert_eq!(indices(&app), [0, 1, 2]);
         let session = app.session.as_mut().unwrap();
         app.history.apply_batch(
             session,
-            [(0, Decision::Reject), (1, Decision::Keep)],
+            [(0, (Decision::Reject, None)), (1, (Decision::Keep, None))],
             None,
             true,
         );
-        assert_eq!(indices(&app, true), [2]);
+        assert_eq!(indices(&app), [2]);
         app.media_filter = Some(Kind::Raw);
-        assert_eq!(indices(&app, false), [2]);
+        assert_eq!(indices(&app), [2]);
         app.settings.link_raw = false;
-        assert_eq!(indices(&app, false), [0, 1, 2]);
+        assert_eq!(indices(&app), [0, 1, 2]);
         let session = app.session.as_mut().unwrap();
         app.history.undo(session);
         session.shots[2]
@@ -3082,9 +3176,9 @@ mod tests {
             .path = None;
         app.media_filter = None;
         app.refresh_visible();
-        assert_eq!(indices(&app, false), [0, 1]);
+        assert_eq!(indices(&app), [0, 1]);
         app.history.redo(app.session.as_mut().unwrap());
-        assert!(indices(&app, false).is_empty());
+        assert!(indices(&app).is_empty());
     }
     fn fixture_app(root: &std::path::Path) -> App {
         let photos = root.join("photos");

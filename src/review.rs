@@ -58,6 +58,7 @@ pub struct Asset {
     pub size: u64,
     pub path: Option<PathBuf>,
     pub decision: Decision,
+    pub ai: Option<AiChoice>,
 }
 #[derive(Clone, Debug)]
 pub struct Shot {
@@ -89,12 +90,19 @@ impl Shot {
     pub fn has(&self, kind: Kind) -> bool {
         self.assets.iter().any(|a| a.kind == kind)
     }
-    pub fn decision(&self, kind: Kind, linked: bool) -> Decision {
-        let kind = if linked && kind == Kind::Raw && self.has(Kind::Jpeg) {
+    fn effective_kind(&self, kind: Kind, linked: bool) -> Kind {
+        if linked && kind == Kind::Raw && self.has(Kind::Jpeg) {
             Kind::Jpeg
         } else {
             kind
-        };
+        }
+    }
+    pub fn review_asset(&self, filter: Option<Kind>, linked: bool) -> Option<&Asset> {
+        let kind = self.effective_kind(self.review_kind(filter), linked);
+        self.assets.iter().find(|a| a.kind == kind)
+    }
+    pub fn decision(&self, kind: Kind, linked: bool) -> Decision {
+        let kind = self.effective_kind(kind, linked);
         self.assets
             .iter()
             .find(|a| a.kind == kind)
@@ -143,6 +151,7 @@ impl Session {
                         size: a.size,
                         path: a.preview_path,
                         // Saved decisions restored later override these initial choices.
+                        ai: None,
                         decision: if a.kind == MtpMediaKind::Video || a.protected {
                             Decision::Keep
                         } else {
@@ -330,6 +339,7 @@ pub fn scan_local(root: PathBuf, raw: Option<PathBuf>, pairing: &PairingRule) ->
                     kind: kind.into(),
                     size: metadata.len(),
                     path: Some(path),
+                    ai: None,
                     decision: if kind == MtpMediaKind::Video {
                         Decision::Keep
                     } else {
@@ -345,11 +355,30 @@ pub fn scan_local(root: PathBuf, raw: Option<PathBuf>, pairing: &PairingRule) ->
     })
 }
 
-type Change = (String, Decision, Decision);
+/// Session-only model suggestion, scoped to the same asset as a manual choice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AiChoice {
+    pub rating: crate::ai::Rating,
+    pub minimum: u8,
+}
+
+impl AiChoice {
+    pub fn decision(self) -> Decision {
+        if self.rating.confidence >= self.minimum {
+            self.rating.decision
+        } else {
+            Decision::Unreviewed
+        }
+    }
+}
+type State = (Decision, Option<AiChoice>);
+type Change = (String, State, State);
 #[derive(Default)]
 pub struct History {
     undo: Vec<Vec<Change>>,
     redo: Vec<Vec<Change>>,
+    // The first and most recent values for each asset in one slider gesture.
+    pending: HashMap<String, (State, State)>,
 }
 impl History {
     pub fn apply(
@@ -362,7 +391,7 @@ impl History {
     ) {
         self.apply_batch(
             session,
-            indices.iter().map(|&i| (i, decision)),
+            indices.iter().map(|&i| (i, (decision, None))),
             kind,
             linked,
         );
@@ -370,27 +399,61 @@ impl History {
     pub fn apply_batch(
         &mut self,
         session: &mut Session,
-        decisions: impl IntoIterator<Item = (usize, Decision)>,
+        decisions: impl IntoIterator<Item = (usize, State)>,
         kind: Option<Kind>,
         linked: bool,
     ) {
-        let mut changes = Vec::new();
-        for (index, decision) in decisions {
+        for (index, state) in decisions {
             if let Some(shot) = session.shots.get_mut(index) {
-                let kind = shot.review_kind(kind);
-                let kind = if linked && kind == Kind::Raw && shot.has(Kind::Jpeg) {
-                    Kind::Jpeg
-                } else {
-                    kind
-                };
-                for a in shot.assets.iter_mut().filter(|a| a.kind == kind) {
-                    if a.decision != decision {
-                        changes.push((a.id.clone(), a.decision, decision));
-                        a.decision = decision;
-                    }
+                let target = shot.effective_kind(shot.review_kind(kind), linked);
+                for asset in shot.assets.iter_mut().filter(|a| a.kind == target) {
+                    self.update(asset, state);
                 }
             }
         }
+        self.finish();
+    }
+
+    fn update(&mut self, asset: &mut Asset, after: State) {
+        let before = (asset.decision, asset.ai);
+        if before != after {
+            self.pending
+                .entry(asset.id.clone())
+                .or_insert((before, after))
+                .1 = after;
+            (asset.decision, asset.ai) = after;
+        }
+    }
+
+    pub fn adjust(
+        &mut self,
+        session: &mut Session,
+        indices: impl Iterator<Item = usize>,
+        kind: Option<Kind>,
+        linked: bool,
+        minimum: u8,
+    ) {
+        for index in indices {
+            let shot = &mut session.shots[index];
+            let target = shot.effective_kind(shot.review_kind(kind), linked);
+            for asset in shot.assets.iter_mut().filter(|a| a.kind == target) {
+                if let Some(mut choice) = asset.ai {
+                    choice.minimum = minimum;
+                    self.update(asset, (choice.decision(), Some(choice)));
+                }
+            }
+        }
+    }
+    pub fn adjusting(&self) -> bool {
+        !self.pending.is_empty()
+    }
+    pub fn finish(&mut self) {
+        let changes: Vec<_> = self
+            .pending
+            .drain()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(id, (a, b))| (id, a, b))
+            .collect();
         if !changes.is_empty() {
             self.undo.push(changes);
             self.redo.clear();
@@ -416,7 +479,7 @@ fn replay(session: &mut Session, changes: &[Change], forward: bool) {
         .collect();
     for asset in session.shots.iter_mut().flat_map(|s| &mut s.assets) {
         if let Some(decision) = changes.get(&asset.id) {
-            asset.decision = *decision;
+            (asset.decision, asset.ai) = *decision;
         }
     }
 }

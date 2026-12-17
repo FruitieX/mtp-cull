@@ -9,14 +9,12 @@ enum Stage {
     Failed(String),
 }
 pub(super) struct Dialog {
-    selected: bool,
     options: Options,
     stage: Stage,
 }
 impl Dialog {
-    pub(super) fn new(selected: bool) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            selected,
             options: Options::default(),
             stage: Stage::Setup,
         }
@@ -95,14 +93,14 @@ impl App {
         ui.label("Changing the URL clears the key. Use a trusted endpoint that accepts multiple JPEG images and returns JSON. Only starting a pass sends photos.");
     }
 
-    pub(super) fn ai_photos(&self, selected: bool) -> Vec<(usize, PathBuf)> {
+    pub(super) fn ai_photos(&self) -> Vec<(usize, PathBuf)> {
         let Some(session) = &self.session else {
             return vec![];
         };
         self.visible
             .iter()
             .copied()
-            .filter(|i| !selected || self.reel_selection.indices.contains(i))
+            .filter(|i| self.reel_selection.indices.contains(i))
             .filter_map(|i| {
                 let shot = &session.shots[i];
                 let kind = shot.review_kind(self.media_filter);
@@ -118,19 +116,11 @@ impl App {
     }
 
     fn ai_setup(&self, ui: &mut egui::Ui, dialog: &mut Dialog) -> bool {
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut dialog.selected,
-                true,
-                format!("Selected ({})", self.reel_selection.indices.len()),
-            );
-            ui.selectable_value(
-                &mut dialog.selected,
-                false,
-                format!("Visible ({})", self.visible.len()),
-            );
-        });
-        let photos = self.ai_photos(dialog.selected);
+        ui.label(format!(
+            "{} selected · Ctrl+A selects all visible shots in the reel",
+            self.reel_selection.indices.len()
+        ));
+        let photos = self.ai_photos();
         let target = if self.media_filter == Some(Kind::Raw) && !self.settings.link_raw {
             "RAW via paired JPEG"
         } else if self.settings.link_raw {
@@ -221,7 +211,7 @@ impl App {
             matches.len() - rejects,
             review.changes.len() - matches.len()
         ));
-        ui.label("Uncheck any suggestion to skip it. Apply is one undo step.");
+        ui.label("Uncheck to exclude a suggestion. After applying, adjust confidence on selected shots in the toolbar.");
         let session = self.session.as_mut().unwrap();
         let palette = theme::DecisionPalette::new(self.settings.colourblind);
         egui::ScrollArea::vertical()
@@ -272,18 +262,76 @@ impl App {
         let count = accepted.len();
         if ui
             .add_enabled(
-                count > 0,
-                egui::Button::new(format!("Apply {count} suggestions")),
+                review.changes.len() > review.excluded.len(),
+                egui::Button::new(if count == 0 {
+                    "Use scores in reel".into()
+                } else {
+                    format!("Apply {count} suggestions")
+                }),
             )
             .clicked()
         {
+            let choices = review
+                .changes
+                .iter()
+                .filter(|(index, _)| !review.excluded.contains(index))
+                .map(|&(index, rating)| {
+                    let choice = crate::review::AiChoice {
+                        rating,
+                        minimum: review.minimum,
+                    };
+                    (index, (choice.decision(), Some(choice)))
+                });
             self.history
-                .apply_batch(session, accepted, self.media_filter, self.settings.link_raw);
+                .apply_batch(session, choices, self.media_filter, self.settings.link_raw);
             self.save();
             self.refresh_visible();
             return true;
         }
         false
+    }
+
+    pub(super) fn ai_threshold(&mut self, ui: &mut egui::Ui) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let selected = &self.reel_selection.indices;
+        let filter = self.media_filter;
+        let linked = self.settings.link_raw;
+        let mut scores = selected
+            .iter()
+            .filter_map(|&index| session.shots[index].review_asset(filter, linked)?.ai);
+        let Some(first) = scores.next() else { return };
+        let mut minimum = first.minimum;
+        let mixed = scores.any(|choice| choice.minimum != minimum);
+        ui.horizontal_wrapped(|ui|{
+            ui.label("AI confidence");
+            let response=ui.add(egui::Slider::new(&mut minimum,0..=100).suffix("%"))
+                .on_hover_text("Adjust selected AI decisions only. Lower scores return to Unreviewed. Undo reverses the whole drag.");
+            if response.changed() {
+                self.history.adjust(session,selected.iter().copied(),filter,linked,minimum);
+            } else if mixed {
+                ui.label("Mixed thresholds");
+            }
+            let mut keep=0;
+            let mut reject=0;
+            let mut total=0;
+            for choice in selected.iter().filter_map(|&i| session.shots[i].review_asset(filter,linked)?.ai) {
+                total+=1;
+                match choice.decision() {
+                    Decision::Keep=>keep+=1,
+                    Decision::Reject=>reject+=1,
+                    Decision::Unreviewed=>{}
+                }
+            }
+            ui.label(format!("{total} scored in selection · {keep} Keep · {reject} Reject · {} Unreviewed",total-keep-reject));
+        });
+        // Keep the filtered reel stable until release, even as its badges change.
+        if self.history.adjusting() && !ui.input(|i| i.pointer.primary_down()) {
+            self.history.finish();
+            self.save();
+            self.refresh_visible();
+        }
     }
 
     pub(super) fn ai_dialog(&mut self, ctx: &egui::Context) {

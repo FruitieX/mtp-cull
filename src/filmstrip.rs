@@ -170,7 +170,8 @@ impl App {
                     }
                     let name = ui.painter().layout(shot.name.clone(), egui::FontId::proportional(12.0), theme::TEXT, rect.width() - 16.0);
                     ui.painter().with_clip_rect(rect).galley(rect.left_bottom() + egui::vec2(8.0, -34.0), name, theme::TEXT);
-                    let detail = format!("{}{}{}",
+                    let score=shot.review_asset(self.media_filter,self.settings.link_raw).and_then(|asset|asset.ai).map(|choice|format!(" · AI {}%",choice.rating.confidence)).unwrap_or_default();
+                    let detail = format!("{}{}{}{score}",
                         self.burst_groups.get(&index).map(|id| format!("B{id} · ")).unwrap_or_default(),
                         if self.pinned == Some(index) { "A · " } else { "" },
                         if shot.conflict() { "PAIR CONFLICT" } else { decision.label() });
