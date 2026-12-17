@@ -62,6 +62,7 @@ pub struct Asset {
 }
 #[derive(Clone, Debug)]
 pub struct Shot {
+    pub video_thumbnail: Option<PathBuf>,
     pub id: String,
     pub name: String,
     pub assets: Vec<Asset>,
@@ -76,11 +77,15 @@ impl Shot {
             }
         })
     }
+    /// Only JPEG companions are eligible for burst analysis and AI culling.
     pub fn preview(&self) -> Option<&Path> {
         self.assets
             .iter()
             .find(|a| a.kind == Kind::Jpeg)
             .and_then(|a| a.path.as_deref())
+    }
+    pub fn display_preview(&self) -> Option<&Path> {
+        self.preview().or(self.video_thumbnail.as_deref())
     }
     pub fn conflict(&self) -> bool {
         [Kind::Jpeg, Kind::Raw]
@@ -138,6 +143,7 @@ impl Session {
             .shots
             .into_iter()
             .map(|s| Shot {
+                video_thumbnail: None,
                 id: s.id,
                 name: s.stem,
                 assets: s
@@ -344,6 +350,7 @@ pub fn scan_local(root: PathBuf, raw: Option<PathBuf>, pairing: &PairingRule) ->
             groups
                 .entry(group)
                 .or_insert_with(|| Shot {
+                    video_thumbnail: None,
                     id: shot_id,
                     name: stem,
                     assets: Vec::new(),
@@ -509,6 +516,18 @@ fn replay(session: &mut Session, changes: &[Change], forward: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn camera_thumbnail_never_replaces_the_video_or_becomes_an_ai_input() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("clip.MOV"), b"fixture").unwrap();
+        let mut session = scan_local(dir.path().to_owned(), None, &PairingRule::default()).unwrap();
+        let shot = &mut session.shots[0];
+        shot.video_thumbnail = Some("thumb.jpg".into());
+        assert!(shot.preview().is_none());
+        assert_eq!(shot.display_preview(), Some(Path::new("thumb.jpg")));
+        assert!(shot.assets[0].path.as_ref().unwrap().ends_with("clip.MOV"));
+    }
+
     #[test]
     fn all_media_decisions_include_raw_only_and_video_and_bulk_undo() {
         let dir = tempfile::tempdir().unwrap();

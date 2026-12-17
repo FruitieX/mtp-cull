@@ -774,7 +774,7 @@ impl App {
                     .session
                     .as_ref()
                     .and_then(|s| s.shots.get(self.selected))
-                    .and_then(|s| s.preview())
+                    .and_then(|s| s.display_preview())
                     .and_then(|p| self.cache.source_size(p));
                 if let Some(source) = source {
                     let alignment = self.canvas.viewport.alignment;
@@ -1277,6 +1277,18 @@ impl App {
                     self.camera_picker = false;
                     self.install(Session::from_remote(session));
                 }
+                MtpEvent::VideoThumbnail { shot_id, path } => {
+                    if let Some(session) = &mut self.session
+                        && let Some(shot) = session.shots.iter_mut().find(|s| s.id == shot_id)
+                    {
+                        if path.is_none() {
+                            self.preview_failures.insert(shot_id);
+                        } else {
+                            self.preview_failures.remove(&shot_id);
+                        }
+                        shot.video_thumbnail = path;
+                    }
+                }
                 MtpEvent::PreviewCached {
                     shot_id,
                     preview_path,
@@ -1332,17 +1344,22 @@ impl App {
                     }
                 }
                 MtpEvent::Staging {
+                    video_pending,
                     ready,
                     total,
                     bytes,
                     paused,
                 } => {
-                    self.staging_active = ready < total && !paused;
+                    self.staging_active = (ready < total || video_pending > 0) && !paused;
                     self.staging_text = format!(
                         "{ready}/{total} JPEGs staged · {:.1} GiB{}",
                         bytes as f64 / 1073741824.0,
                         if paused { " · paused" } else { "" }
                     );
+                    if video_pending > 0 {
+                        self.staging_text
+                            .push_str(&format!(" · {video_pending} video thumbnails pending"));
+                    }
                 }
             }
         }
@@ -1430,7 +1447,7 @@ impl App {
     }
     fn view_image(&self, index: usize, edge: u32) -> ViewImage {
         let shot = self.session.as_ref().and_then(|s| s.shots.get(index));
-        let path = shot.and_then(|s| s.preview()).map(|p| p.to_owned());
+        let path = shot.and_then(|s| s.display_preview()).map(|p| p.to_owned());
         let decision = shot.map_or(Decision::Unreviewed, |shot| {
             shot.decision(shot.review_kind(self.media_filter), self.settings.link_raw)
         });
@@ -1439,6 +1456,24 @@ impl App {
             .and_then(|a| a.ai.as_ref());
         ViewImage {
             name: shot.map_or_else(|| "No image".into(), |s| s.name.clone()),
+            placeholder: if let Some(s) = shot
+                && s.has(Kind::Video)
+                && !s.has(Kind::Jpeg)
+            {
+                if self.preview_failures.contains(&s.id) {
+                    "Camera did not provide a video thumbnail"
+                } else if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.source, Source::Mtp { .. }))
+                {
+                    "Waiting for camera thumbnail…"
+                } else {
+                    "No JPEG companion for this video"
+                }
+            } else {
+                "Waiting for JPEG companion"
+            },
             status_color: theme::DecisionPalette::new(self.settings.colourblind).color(decision),
             ai_reason: ai.and_then(|c| c.rating.reason.clone()),
             status_label: ai.map_or_else(
@@ -1499,7 +1534,7 @@ impl App {
         let mut fetch = Vec::new();
         for (index, priority) in indices {
             if let Some(shot) = session.shots.get(index) {
-                if let Some(path) = shot.preview() {
+                if let Some(path) = shot.display_preview() {
                     self.demands
                         .push((Key::fit(path.to_owned(), edge), priority));
                     self.demands.push((
@@ -1535,7 +1570,9 @@ impl App {
                         self.demands.push((Key::focus(path.to_owned()), priority));
                     }
                 }
-                if matches!(session.source, Source::Mtp { .. }) && shot.has(Kind::Jpeg) {
+                if matches!(session.source, Source::Mtp { .. })
+                    && (shot.has(Kind::Jpeg) || shot.has(Kind::Video))
+                {
                     fetch.push(shot.id.clone());
                 }
             }
@@ -2502,6 +2539,18 @@ impl App {
             self.command(Command::Cancel);
         }
     }
+    fn review_unreviewed(&mut self, kind: Kind) {
+        self.import_open = false;
+        self.media_filter = Some(kind);
+        self.decision_filter = Some(Decision::Unreviewed);
+        self.canvas.active_a = false;
+        self.refresh_visible();
+        if let Some(&first) = self.visible.first() {
+            self.selected = first;
+            self.reel_selection.single(first);
+        }
+    }
+
     fn import_dialog(&mut self, ctx: &egui::Context) {
         if !self.import_open {
             return;
@@ -2556,8 +2605,10 @@ impl App {
                     .as_ref()
                     .map(|s| s.selected_ids(&self.settings))
                     .unwrap_or_default();
+                let selected_ids: HashSet<_> = selected.iter().collect();
                 let mut counts = [0_usize; 4];
-                let mut unreviewed = 0;
+                let kinds = [Kind::Jpeg, Kind::Raw, Kind::Video, Kind::Other];
+                let mut unreviewed = [0_usize; 4];
                 if let Some(session) = &self.session {
                     let conflicts=session.shots.iter().filter(|s|s.conflict()).count();
                     let missing=session.shots.iter().filter(|s|s.has(Kind::Jpeg) && !s.has(Kind::Raw)).count();
@@ -2565,16 +2616,12 @@ impl App {
                     if self.settings.link_raw && missing>0 {ui.label(format!("{missing} JPEGs have no RAW companion."));}
                     for shot in &session.shots {
                         for asset in &shot.assets {
-                            if selected.contains(&asset.id) {
-                                counts[match asset.kind {
-                                    Kind::Jpeg => 0,
-                                    Kind::Raw => 1,
-                                    Kind::Video => 2,
-                                    Kind::Other => 3,
-                                }] += 1;
+                            let index = kinds.iter().position(|&kind| kind == asset.kind).unwrap();
+                            if selected_ids.contains(&asset.id) {
+                                counts[index] += 1;
                             }
-                            if asset.kind == Kind::Jpeg && asset.decision == Decision::Unreviewed {
-                                unreviewed += 1;
+                            if shot.decision(asset.kind, self.settings.link_raw) == Decision::Unreviewed {
+                                unreviewed[index] += 1;
                             }
                         }
                     }
@@ -2583,9 +2630,20 @@ impl App {
                     "{} JPEG · {} RAW · {} video · {} other",
                     counts[0], counts[1], counts[2], counts[3]
                 ));
-                ui.label(format!(
-                    "{unreviewed} unreviewed JPEGs excluded. Originals on the source remain intact."
-                ));
+                let remaining: usize = unreviewed.iter().sum();
+                if remaining > 0 {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.label(egui::RichText::new(format!("Unreviewed files will be skipped ({remaining})")).strong().color(egui::Color32::YELLOW));
+                        ui.horizontal_wrapped(|ui| {
+                            for (kind, count) in kinds.into_iter().zip(unreviewed) {
+                                if count > 0 && ui.button(format!("Review {} ({count})", kind.label())).clicked() {
+                                    self.review_unreviewed(kind);
+                                }
+                            }
+                        });
+                    });
+                }
+                ui.weak("Originals on the source remain intact.");
                 if ui
                     .add_enabled(
                         !selected.is_empty() && self.import.is_none() && !self.camera_busy && self.loader.is_none(),
@@ -2910,7 +2968,7 @@ impl eframe::App for App {
             let keys = (1..=2)
                 .filter_map(|offset| position.checked_add_signed(self.last_direction * offset))
                 .filter_map(|p| self.visible.get(p))
-                .filter_map(|i| session.shots[*i].preview())
+                .filter_map(|i| session.shots[*i].display_preview())
                 .map(|p| {
                     if native {
                         if focus {
@@ -3399,6 +3457,29 @@ mod tests {
         app.install(review::scan_local(photos, None, &PairingRule::default()).unwrap());
         app
     }
+    #[test]
+    fn import_warning_shortcuts_target_only_effectively_unreviewed_files() {
+        let root = tempfile::tempdir().unwrap();
+        let mut app = fixture_app(root.path());
+        app.command(Command::Keep);
+        app.command(Command::SelectAll);
+        app.import_open = true;
+        app.review_unreviewed(Kind::Raw);
+        assert!(!app.import_open);
+        assert_eq!(app.visible, [1, 2]);
+        assert_eq!(app.selected, 1);
+        assert_eq!(app.reel_selection.indices.len(), 1);
+        app.settings.link_raw = false;
+        app.review_unreviewed(Kind::Raw);
+        assert_eq!(app.visible, [0, 1, 2]);
+        app.review_unreviewed(Kind::Video);
+        assert!(app.visible.is_empty());
+        app.session.as_mut().unwrap().shots[3].assets[0].decision = Decision::Unreviewed;
+        app.review_unreviewed(Kind::Video);
+        assert_eq!(app.visible, [3]);
+        assert_eq!(app.selected, 3);
+    }
+
     #[test]
     fn filtered_decisions_follow_the_next_survivor_then_the_previous_at_the_end() {
         for advance in [false, true] {

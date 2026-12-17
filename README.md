@@ -87,7 +87,9 @@ The MTP CLI commands support Windows and Linux through the same device worker.
 5. Open **Import**, choose JPEG/RAW/video destinations, date and album,
    and copy. It copies every shot marked Keep in the session; the filmstrip
    selection, the current image and the active filters do not narrow it.
-   Videos default to selected and included. Unreviewed JPEGs are excluded.
+   Videos default to selected and included. Import warns about unreviewed
+   files and lets you jump to each media type before copying. Linked RAWs
+   follow the JPEG decision.
    Each media type uses its own destination root: `root/year/date album/name`.
    **Destination preset** fills the roots and album from a saved import preset,
    preserving the session date and all review decisions. **Save as preset** opens
@@ -165,8 +167,12 @@ this version and persists across restarts.
 
 JPEG/RAW/Video and decision filters change visibility independently of selection.
 Disabling linking restores independent RAW decisions. RAW and video entries use
-JPEG companions where available; native RAF decoding and video playback
-are outside this version.
+JPEG companions where available. For MTP videos without a companion, the
+filmstrip, grid and viewer use the device's JPEG thumbnail if available.
+Otherwise, with FFmpeg on PATH (included in the Nix package), the worker
+reads up to the first 16 MiB to extract a still. Some videos need metadata
+or frames beyond this limit and will show “No thumbnail”. Native RAF
+decoding and video playback are outside this version.
 
 Review decisions, destinations, shortcuts, cache settings and comparison position
 persist locally. Reopen the same source to resume. Changed files require review

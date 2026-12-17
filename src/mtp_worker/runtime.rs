@@ -2,7 +2,7 @@ use super::{
     ImportPaths, MtpDevice, MtpEvent, MtpRequest, PairingRule, RemoteSession, SourceFolder,
 };
 use color_eyre::eyre::{Result, eyre};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -11,6 +11,8 @@ use std::sync::{
 use std::thread::JoinHandle;
 
 pub(super) trait Backend {
+    fn video_thumbnail(&self, object_id: &str) -> Result<Vec<u8>>;
+    fn video_prefix(&self, object_id: &str, limit: u32) -> Result<Vec<u8>>;
     fn devices(&mut self) -> Result<Vec<MtpDevice>>;
     fn folders(&mut self, id: &str) -> Result<Vec<SourceFolder>>;
     fn start(
@@ -181,6 +183,8 @@ fn run<B: Backend>(
     let mut paused = true;
     let mut disk_limit = 32 * 1024 * 1024 * 1024;
     let mut failed = HashSet::new();
+    // Display-only resources must never enter the original-file staging manifest.
+    let mut thumbnails = HashMap::new();
     loop {
         let work = backend.session().and_then(|session| {
             if paused {
@@ -188,20 +192,22 @@ fn run<B: Backend>(
             }
             priorities
                 .iter()
-                .chain(session.shots.iter().map(|s| &s.id))
-                .find(|id| {
-                    !failed.contains(*id)
-                        && session
-                            .shots
-                            .iter()
-                            .find(|s| s.id == **id)
-                            .is_some_and(|s| {
-                                s.assets
-                                    .iter()
-                                    .any(|a| a.kind.is_jpeg() && a.preview_path.is_none())
-                            })
+                .filter_map(|id| session.shots.iter().find(|s| &s.id == id))
+                .chain(&session.shots)
+                .find_map(|shot| {
+                    let id = &shot.id;
+                    if failed.contains(id) || thumbnails.contains_key(id) {
+                        return None;
+                    }
+                    if let Some(jpeg) = shot.assets.iter().find(|a| a.kind.is_jpeg()) {
+                        return jpeg.preview_path.is_none().then(|| (id.clone(), None));
+                    }
+                    let video = shot
+                        .assets
+                        .iter()
+                        .find(|a| a.kind == super::MtpMediaKind::Video)?;
+                    Some((id.clone(), Some(video.object_id.clone())))
                 })
-                .cloned()
         });
         let request = if work.is_some() {
             match requests.try_recv() {
@@ -248,6 +254,7 @@ fn run<B: Backend>(
                     pairing_pattern,
                 } => {
                     failed.clear();
+                    thumbnails.clear();
                     priorities.clear();
                     paused = false;
                     (
@@ -313,6 +320,7 @@ fn run<B: Backend>(
                 }
                 MtpRequest::CloseSession => {
                     backend.close();
+                    thumbnails.clear();
                     priorities.clear();
                     failed.clear();
                     paused = true;
@@ -338,64 +346,101 @@ fn run<B: Backend>(
                     message: format!("{error:#}"),
                 }),
             }
-        } else if let Some(id) = work {
+        } else if let Some((id, video)) = work {
             if generation != live_generation.load(Ordering::Relaxed) {
                 continue;
             }
-            let session = backend.session().unwrap();
-            let used = session
-                .shots
-                .iter()
-                .flat_map(|s| &s.assets)
-                .filter(|a| a.preview_path.is_some())
-                .map(|a| a.size)
-                .sum::<u64>();
-            let next = session
-                .shots
-                .iter()
-                .find(|s| s.id == id)
-                .and_then(|s| s.assets.iter().find(|a| a.kind.is_jpeg()))
-                .map_or(0, |a| a.size);
-            let space = backend.check_space(next, disk_limit);
-            let event = if used.saturating_add(next) > disk_limit || space.is_err() {
-                paused = true;
-                MtpEvent::Error{operation:"staging",message:"JPEG staging quota reached. Increase the cache quota or import selected files.".into()}
-            } else {
-                let mut gate = crate::transfer_progress::ProgressGate::new();
-                let mut progress = |name, done, total| {
-                    if gate.ready(done, total) {
-                        let _ = events.send(Event {
-                            generation,
-                            event: MtpEvent::Progress {
-                                operation: "staging",
-                                name,
-                                done,
-                                total,
-                            },
-                        });
-                    }
-                };
-                match backend.preview(id.clone(), &mut progress, &cancel) {
-                    Ok(event) => {
-                        if matches!(event, MtpEvent::PreviewFailed { .. }) {
-                            failed.insert(id);
-                        }
-                        event
+            if let Some(object_id) = video {
+                let path = match super::video::thumbnail(&backend, &object_id, &cancel) {
+                    Ok(file) => {
+                        let path = file.to_path_buf();
+                        thumbnails.insert(id.clone(), file);
+                        Some(path)
                     }
                     Err(error) => {
+                        log::debug!("Camera video thumbnail unavailable: {error:#}");
                         failed.insert(id.clone());
-                        MtpEvent::PreviewFailed {
-                            shot_id: id,
-                            message: format!("{error:#}"),
+                        None
+                    }
+                };
+                if events
+                    .send(Event {
+                        generation,
+                        event: MtpEvent::VideoThumbnail { shot_id: id, path },
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            } else {
+                let session = backend.session().unwrap();
+                let used = session
+                    .shots
+                    .iter()
+                    .flat_map(|s| &s.assets)
+                    .filter(|a| a.preview_path.is_some())
+                    .map(|a| a.size)
+                    .sum::<u64>();
+                let next = session
+                    .shots
+                    .iter()
+                    .find(|s| s.id == id)
+                    .and_then(|s| s.assets.iter().find(|a| a.kind.is_jpeg()))
+                    .map_or(0, |a| a.size);
+                let space = backend.check_space(next, disk_limit);
+                let event = if used.saturating_add(next) > disk_limit || space.is_err() {
+                    paused = true;
+                    MtpEvent::Error{operation:"staging",message:"JPEG staging quota reached. Increase the cache quota or import selected files.".into()}
+                } else {
+                    let mut gate = crate::transfer_progress::ProgressGate::new();
+                    let mut progress = |name, done, total| {
+                        if gate.ready(done, total) {
+                            let _ = events.send(Event {
+                                generation,
+                                event: MtpEvent::Progress {
+                                    operation: "staging",
+                                    name,
+                                    done,
+                                    total,
+                                },
+                            });
+                        }
+                    };
+                    match backend.preview(id.clone(), &mut progress, &cancel) {
+                        Ok(event) => {
+                            if matches!(event, MtpEvent::PreviewFailed { .. }) {
+                                failed.insert(id);
+                            }
+                            event
+                        }
+                        Err(error) => {
+                            failed.insert(id.clone());
+                            MtpEvent::PreviewFailed {
+                                shot_id: id,
+                                message: format!("{error:#}"),
+                            }
                         }
                     }
+                };
+                if events.send(Event { generation, event }).is_err() {
+                    return;
                 }
-            };
-            if events.send(Event { generation, event }).is_err() {
-                return;
             }
         }
         if let Some(session) = backend.session() {
+            let video_pending = session
+                .shots
+                .iter()
+                .filter(|shot| {
+                    !thumbnails.contains_key(&shot.id)
+                        && !failed.contains(&shot.id)
+                        && shot
+                            .assets
+                            .iter()
+                            .any(|a| a.kind == super::MtpMediaKind::Video)
+                        && !shot.assets.iter().any(|a| a.kind.is_jpeg())
+                })
+                .count();
             let total = session
                 .shots
                 .iter()
@@ -421,6 +466,7 @@ fn run<B: Backend>(
                 .send(Event {
                     generation,
                     event: MtpEvent::Staging {
+                        video_pending,
                         ready,
                         total,
                         bytes,
@@ -447,6 +493,20 @@ mod tests {
         previews: Sender<String>,
     }
     impl Backend for Fake {
+        fn video_prefix(&self, id: &str, limit: u32) -> Result<Vec<u8>> {
+            assert_eq!(id, "1");
+            assert_eq!(limit, 16 * 1024 * 1024);
+            Err(eyre!("unsupported"))
+        }
+        fn video_thumbnail(&self, id: &str) -> Result<Vec<u8>> {
+            if id == "1" {
+                return Err(eyre!("unsupported"));
+            }
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+                .encode_image(&image::RgbImage::new(32, 16))?;
+            Ok(bytes)
+        }
         fn devices(&mut self) -> Result<Vec<MtpDevice>> {
             self.started.send("devices".into()).unwrap();
             self.release.recv().unwrap();
@@ -473,7 +533,11 @@ mod tests {
                         assets: vec![RemoteAsset {
                             object_id: id.clone(),
                             name: format!("{i}.JPG"),
-                            kind: MtpMediaKind::Jpeg,
+                            kind: if device == "videos" {
+                                MtpMediaKind::Video
+                            } else {
+                                MtpMediaKind::Jpeg
+                            },
                             size: 10,
                             preview_path: None,
                             source_path: id.clone(),
@@ -714,6 +778,53 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+    #[test]
+    fn video_thumbnails_skip_original_staging_and_continue_after_missing_resources() {
+        let (worker, _, _, previews) = fixture();
+        worker
+            .send(MtpRequest::StartSession {
+                device_id: "videos".into(),
+                source_folder_ids: vec!["folder".into()],
+                pairing_pattern: super::super::DEFAULT_PAIRING_PATTERN.into(),
+            })
+            .unwrap();
+        let mut paths = Vec::new();
+        for i in 0..3 {
+            let MtpEvent::VideoThumbnail { shot_id, path } =
+                until(&worker, |e| matches!(e, MtpEvent::VideoThumbnail { .. }))
+            else {
+                unreachable!()
+            };
+            assert_eq!(shot_id, i.to_string());
+            assert_eq!(path.is_some(), i != 1);
+            if let Some(path) = path {
+                assert_eq!(image::image_dimensions(&path).unwrap(), (32, 16));
+                paths.push(path);
+            }
+        }
+        assert!(previews.try_recv().is_err());
+        until(&worker, |event| {
+            matches!(
+                event,
+                MtpEvent::Staging {
+                    video_pending: 0,
+                    bytes: 0,
+                    ..
+                }
+            )
+        });
+        worker.send(MtpRequest::CloseSession).unwrap();
+        worker
+            .send(MtpRequest::StartSession {
+                device_id: "camera".into(),
+                source_folder_ids: vec!["folder".into()],
+                pairing_pattern: super::super::DEFAULT_PAIRING_PATTERN.into(),
+            })
+            .unwrap();
+        until(&worker, |e| matches!(e, MtpEvent::SessionScanned(_)));
+        assert!(paths.iter().all(|p| !p.exists()));
+    }
+
     #[test]
     fn close_invalidates_an_in_flight_device_result() {
         let (worker, started, release, _) = fixture();

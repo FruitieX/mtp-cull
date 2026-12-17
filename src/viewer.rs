@@ -250,6 +250,7 @@ impl Default for Canvas {
     }
 }
 pub struct ViewImage {
+    pub placeholder: &'static str,
     pub name: String,
     pub status_color: Color32,
     pub status_label: String,
@@ -461,7 +462,7 @@ impl Canvas {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Waiting for JPEG companion",
+                image.placeholder,
                 egui::FontId::proportional(18.0),
                 Color32::GRAY,
             );

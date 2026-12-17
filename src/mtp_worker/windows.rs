@@ -468,6 +468,53 @@ impl super::runtime::Backend for WorkerState {
     fn session(&self) -> Option<&RemoteSession> {
         self.session.as_ref().map(|s| &s.public)
     }
+    fn video_prefix(&self, object_id: &str, limit: u32) -> Result<Vec<u8>> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| eyre!("no camera session"))?;
+        use std::io::Read;
+        let object = session
+            .objects
+            .get(object_id)
+            .ok_or_else(|| eyre!("camera object disappeared"))?;
+        let mut bytes = Vec::new();
+        object
+            .open_read_stream()?
+            .take(u64::from(limit))
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+    fn video_thumbnail(&self, object_id: &str) -> Result<Vec<u8>> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| eyre!("no camera session"))?;
+        use std::io::Read;
+        let object = session
+            .objects
+            .get(object_id)
+            .ok_or_else(|| eyre!("camera object disappeared"))?;
+        let content = session._device.content()?;
+        let mut stream = None;
+        let mut size = 0;
+        // The object owns the NUL-terminated ID for this synchronous read-only call.
+        unsafe {
+            content.com_object().Transfer()?.GetStream(
+                windows_core::PCWSTR::from_raw(object.id().as_ptr()),
+                &winmtp::PortableDevices::WPD_RESOURCE_THUMBNAIL,
+                0,
+                &mut size,
+                &mut stream,
+            )?;
+        }
+        let stream = stream.ok_or_else(|| eyre!("no video thumbnail"))?;
+        let mut bytes = Vec::new();
+        winmtp::io::ReadStream::new(stream, size as usize)
+            .take(super::video::MAX_THUMBNAIL as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
     fn preview(
         &mut self,
         id: String,

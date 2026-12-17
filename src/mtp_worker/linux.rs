@@ -517,6 +517,30 @@ impl super::runtime::Backend for WorkerState {
     fn session(&self) -> Option<&RemoteSession> {
         self.session.as_ref().map(|s| &s.public)
     }
+    fn video_prefix(&self, object_id: &str, limit: u32) -> Result<Vec<u8>> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| eyre!("no camera session"))?;
+        let (storage, handle) = *session
+            .objects
+            .get(object_id)
+            .ok_or_else(|| eyre!("camera object disappeared"))?;
+        Ok(block_on(
+            session.storages[&storage].read_range(handle, 0, limit),
+        )?)
+    }
+    fn video_thumbnail(&self, object_id: &str) -> Result<Vec<u8>> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| eyre!("no camera session"))?;
+        let (storage, handle) = *session
+            .objects
+            .get(object_id)
+            .ok_or_else(|| eyre!("camera object disappeared"))?;
+        Ok(block_on(session.storages[&storage].thumbnail(handle))?)
+    }
     fn preview(
         &mut self,
         id: String,

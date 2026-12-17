@@ -48,7 +48,11 @@
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFeatures = [ "turbo" ];
             cargoTestFeatures = [ "turbo" ];
-            inherit nativeBuildInputs buildInputs;
+            inherit buildInputs;
+            nativeBuildInputs = nativeBuildInputs ++ [ pkgs.makeWrapper pkgs.ffmpeg-headless ];
+            postFixup = ''
+              wrapProgram "$out/bin/mtp-cull" --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.ffmpeg-headless ]}
+            '';
           };
         });
       checks = forAllSystems (system: {
@@ -62,6 +66,7 @@
           default = pkgs.mkShell {
             packages = [
               rust
+              pkgs.ffmpeg-headless
               pkgs.gcc
               pkgs.cmake
               pkgs.nasm

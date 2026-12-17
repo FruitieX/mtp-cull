@@ -5,6 +5,8 @@ mod planning;
 mod runtime;
 #[cfg(any(windows, target_os = "linux", test))]
 mod staging;
+#[cfg(any(windows, target_os = "linux", test))]
+mod video;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -189,6 +191,10 @@ pub enum MtpEvent {
         folders: Vec<SourceFolder>,
     },
     SessionScanned(RemoteSession),
+    VideoThumbnail {
+        shot_id: String,
+        path: Option<PathBuf>,
+    },
     PreviewCached {
         shot_id: String,
         preview_path: Option<PathBuf>,
@@ -208,6 +214,7 @@ pub enum MtpEvent {
         total: u64,
     },
     Staging {
+        video_pending: usize,
         ready: usize,
         total: usize,
         bytes: u64,

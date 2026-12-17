@@ -137,6 +137,7 @@ mod tests {
                     },
                 );
                 Shot {
+                    video_thumbnail: None,
                     id: i.to_string(),
                     name: i.to_string(),
                     assets: vec![Asset {

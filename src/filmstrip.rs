@@ -147,7 +147,7 @@ impl App {
                                 ui.close();
                             }
                         }
-                        if let Some(path) = shot.preview() && ui.button("Copy preview path").clicked() {
+                        if let Some(path) = shot.display_preview() && ui.button("Copy preview path").clicked() {
                             ui.ctx().copy_text(path.display().to_string());
                             ui.close();
                         }
@@ -160,7 +160,7 @@ impl App {
                         // Editing selection is distinct from the decision palette.
                         ui.painter().rect_stroke(rect.expand(2.0), 7.0, egui::Stroke::new(1.5, palette.selection), egui::StrokeKind::Outside);
                     }
-                    if let Some(path) = shot.preview() {
+                    if let Some(path) = shot.display_preview() {
                         let edge = ((card_width * ui.ctx().pixels_per_point()) as u32).div_ceil(128) * 128;
                         let key = Key::fit(path.to_owned(), edge.clamp(128, 1024));
                         pins.insert(key.clone());
@@ -191,6 +191,8 @@ impl App {
                             let scale = (area.width() / size.x).min(area.height() / size.y);
                             ui.painter().image(texture.id(), egui::Rect::from_center_size(area.center(), size * scale), egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                         }
+                    } else if shot.has(Kind::Video) && self.preview_failures.contains(&shot.id) {
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No thumbnail", egui::FontId::proportional(11.0), theme::MUTED);
                     }
                     if let Some(id)=burst {
                         // Continue the band through the gap only for adjacent members on this row.
