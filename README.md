@@ -173,12 +173,14 @@ in the database but are not automatically migrated to metadata-based sessions.
 In **More → Settings → AI culling**, enter an OpenAI-compatible API base URL
 (such as `https://example.com/v1`) or the full Chat Completions URL and a vision
 model ID. The model must accept multiple JPEG data URLs and return JSON.
-The optional bearer key stays in memory for this launch. Changing the endpoint
-clears it. Use a trusted endpoint and HTTPS for remote connections.
+The optional bearer key stays in memory by default. **Remember API key on this
+device** saves it in plain text in the SQLite settings database. Anyone with
+access to that database or its backups can read it. Changing the endpoint clears
+the key. Use a trusted endpoint and HTTPS for remote connections.
 
 Launchers can supply `MTP_CULL_AI_ENDPOINT` and `MTP_CULL_AI_MODEL` as defaults
 when no endpoint is saved. Inject `MTP_CULL_AI_KEY` from a secret manager.
-The app only uses that key when the endpoint matches the launcher value.
+The app uses the launcher key only when the endpoint matches and no saved key exists.
 
 1. Ctrl-click shots, Shift-click a range or press Ctrl+A for all visible shots.
    Choose **AI cull…** and check the eligible count. Only selected shots are sent.

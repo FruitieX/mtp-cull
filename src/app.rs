@@ -183,7 +183,7 @@ impl App {
                 config.endpoint = endpoint.clone();
                 config.model = std::env::var("MTP_CULL_AI_MODEL").unwrap_or_default();
             }
-            if config.endpoint == endpoint && config.url().is_ok() {
+            if config.saved_key.is_none() && config.endpoint == endpoint && config.url().is_ok() {
                 app.api_key = std::env::var("MTP_CULL_AI_KEY").unwrap_or_default();
             }
         }
@@ -200,6 +200,7 @@ impl App {
             #[cfg(feature = "ui-smoke")]
             smoke: smoke::Smoke::from_environment()?,
             store,
+            api_key: settings.ai.saved_key.clone().unwrap_or_default(),
             draft_settings: settings.clone(),
             settings,
             session: None,
@@ -258,7 +259,6 @@ impl App {
             quick_import: None,
             taskbar: Default::default(),
             ai: None,
-            api_key: String::new(),
             draft_api_key: String::new(),
             settings_open: false,
             settings_tab: 0,
@@ -2211,6 +2211,9 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.add_enabled(validation.is_ok(), egui::Button::new(egui::RichText::new("Save changes").color(theme::BACKGROUND).strong()).fill(theme::ACCENT)).clicked() {
                             self.api_key.clone_from(&self.draft_api_key);
+                            if self.draft_settings.ai.saved_key.is_some() {
+                                self.draft_settings.ai.saved_key = (!self.api_key.is_empty()).then(|| self.api_key.clone());
+                            }
                             self.settings = self.draft_settings.clone();
                             self.save();
                             self.refresh_visible();

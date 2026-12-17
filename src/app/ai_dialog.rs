@@ -80,6 +80,7 @@ impl App {
             .changed()
         {
             self.draft_api_key.clear();
+            config.saved_key = None;
         }
         if !config.endpoint.is_empty()
             && let Err(error) = config.url()
@@ -88,8 +89,21 @@ impl App {
         }
         ui.label("Vision model ID");
         ui.text_edit_singleline(&mut config.model);
-        ui.label("API key (optional, this launch only)");
+        ui.label("API key (optional)");
         ui.add(egui::TextEdit::singleline(&mut self.draft_api_key).password(true));
+        let mut remember = config.saved_key.is_some();
+        if ui
+            .checkbox(
+                &mut remember,
+                "Remember API key on this device (plain text)",
+            )
+            .changed()
+        {
+            config.saved_key = remember.then(String::new);
+        }
+        if remember {
+            ui.label("Anyone who can read the settings database or its backups can read this key.");
+        }
         ui.label("Changing the URL clears the key. Use a trusted endpoint that accepts multiple JPEG images and returns JSON. Only starting a pass sends photos.");
     }
 

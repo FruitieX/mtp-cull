@@ -18,11 +18,22 @@ use std::{
 
 pub const BATCH: usize = 6;
 pub const EDGE: u32 = 1024;
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub endpoint: String,
     pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_key: Option<String>,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Config {
@@ -311,11 +322,31 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_key_is_optional_and_debug_output_omits_it() {
+        let mut config: Config =
+            serde_json::from_str(r#"{"endpoint":"https://example.com/v1","model":"vision"}"#)
+                .unwrap();
+        assert!(config.saved_key.is_none());
+        assert!(
+            serde_json::to_value(&config)
+                .unwrap()
+                .get("saved_key")
+                .is_none()
+        );
+        config.saved_key = Some("test marker".to_owned());
+        let stored = serde_json::to_string(&config).unwrap();
+        let restored: Config = serde_json::from_str(&stored).unwrap();
+        assert!(restored.saved_key == config.saved_key);
+        assert!(!format!("{restored:?}").contains("test marker"));
+    }
+
+    #[test]
     fn normalize_endpoint_and_disallow_embedded_credentials() {
         let url = |endpoint: &str| {
             Config {
                 endpoint: endpoint.into(),
                 model: "vision".into(),
+                saved_key: None,
             }
             .url()
         };
@@ -337,6 +368,7 @@ mod tests {
         let config = Config {
             endpoint: std::env::var("MTP_CULL_TEST_ENDPOINT").unwrap(),
             model: std::env::var("MTP_CULL_TEST_MODEL").unwrap(),
+            saved_key: None,
         };
         let key = std::env::var("MTP_CULL_TEST_KEY").unwrap_or_default();
         let dir = tempfile::tempdir().unwrap();
@@ -430,6 +462,7 @@ mod tests {
             Config {
                 endpoint,
                 model: "vision".into(),
+                saved_key: None,
             },
             String::new(),
             Options {
