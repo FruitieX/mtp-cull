@@ -184,7 +184,7 @@ impl App {
                 let asset = session.shots.get(i)?.review_asset(filter, linked)?;
                 let manual = edited.contains(&asset.id)
                     || asset.decision != Decision::Unreviewed
-                    || asset.ai.is_some_and(|c| c.manual);
+                    || asset.ai.as_ref().is_some_and(|c| c.manual);
                 let choice = crate::review::AiChoice {
                     rating,
                     minimum,
@@ -246,6 +246,7 @@ impl App {
                 let mut choice = session.shots[i]
                     .review_asset(filter, linked)?
                     .ai
+                    .clone()
                     .filter(|c| c.manual)?;
                 choice.manual = false;
                 Some((i, (choice.decision(), Some(choice))))
@@ -269,6 +270,7 @@ impl App {
             session.shots[index]
                 .review_asset(filter, linked)?
                 .ai
+                .as_ref()
                 .filter(|c| !c.manual)
         });
         let Some(first) = scores.next() else { return };
@@ -286,7 +288,7 @@ impl App {
             let mut keep=0;
             let mut reject=0;
             let mut total=0;
-            for choice in selected.iter().filter_map(|&i| session.shots[i].review_asset(filter,linked)?.ai.filter(|c|!c.manual)) {
+            for choice in selected.iter().filter_map(|&i| session.shots[i].review_asset(filter,linked)?.ai.as_ref().filter(|c|!c.manual)) {
                 total+=1;
                 match choice.decision() {
                     Decision::Keep=>keep+=1,

@@ -253,6 +253,7 @@ pub struct ViewImage {
     pub name: String,
     pub status_color: Color32,
     pub status_label: String,
+    pub ai_reason: Option<std::sync::Arc<str>>,
     pub key: Option<Key>,
     pub fallback: Option<Key>,
 }
@@ -700,6 +701,23 @@ impl Canvas {
             galley,
             color,
         );
+        if let Some(reason) = &image.ai_reason {
+            let mut job = egui::text::LayoutJob::simple(
+                format!("AI · {reason}"),
+                egui::FontId::proportional(14.0),
+                Color32::WHITE,
+                (clip.width() - 16.0).max(1.0),
+            );
+            job.wrap.max_rows = 2;
+            let galley = painter.layout_job(job);
+            let pos = text_rect.left_bottom();
+            painter.rect_filled(
+                Rect::from_min_size(pos, egui::vec2(clip.width(), galley.size().y + 6.0)),
+                0.0,
+                Color32::from_black_alpha(190),
+            );
+            painter.galley(pos + egui::vec2(8.0, 0.0), galley, Color32::WHITE);
+        }
         // Outline the visible photo, so its state stays visible at any zoom.
         // Wipe panes each outline their own clipped portion in the same color
         // as their filmstrip card, including while holding A/B blink.

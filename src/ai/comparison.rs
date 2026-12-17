@@ -112,6 +112,14 @@ fn compare(
                         && (!final_round || rank >= limit || policy == Policy::RejectOnly)
                     {
                         rating.decision = Decision::Unreviewed;
+                        rating.reason = Some(
+                            format!(
+                                "Outside the burst pick limit. {}",
+                                rating.reason.as_deref().unwrap_or_default()
+                            )
+                            .trim_end()
+                            .into(),
+                        );
                     }
                     result.push((position, rating));
                 }
@@ -186,6 +194,7 @@ mod tests {
             rating: Rating {
                 decision,
                 confidence: 100 - quality,
+                reason: None,
             },
             quality: Some(quality),
         }
@@ -269,6 +278,12 @@ mod tests {
             )
             .unwrap();
             assert_eq!(result.len(), 41);
+            assert!(
+                result
+                    .iter()
+                    .filter(|(_, r)| r.decision == Decision::Unreviewed)
+                    .all(|(_, r)| r.reason.as_deref() == Some("Outside the burst pick limit."))
+            );
             let indices: Vec<_> = result
                 .iter()
                 .filter(|(_, r)| r.decision == Decision::Keep)

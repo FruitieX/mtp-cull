@@ -129,7 +129,7 @@ impl App {
                             ai_setup=true;
                             ui.close();
                         }
-                        let manual=|i:usize|session.shots[i].review_asset(self.media_filter,self.settings.link_raw).and_then(|a|a.ai).is_some_and(|c|c.manual);
+                        let manual=|i:usize|session.shots[i].review_asset(self.media_filter,self.settings.link_raw).and_then(|a|a.ai.as_ref()).is_some_and(|c|c.manual);
                         let can_restore=if selected {self.reel_selection.indices.iter().copied().any(manual)}else{manual(index)};
                         if can_restore && ui.button("Use AI scores").on_hover_text("Return manually overridden shots to AI control, using their saved thresholds.").clicked(){
                             context_target=Some(index);
@@ -202,9 +202,9 @@ impl App {
                     }
                     let name = ui.painter().layout(shot.name.clone(), egui::FontId::proportional(12.0), theme::TEXT, rect.width() - 16.0);
                     ui.painter().with_clip_rect(rect).galley(rect.left_bottom() + egui::vec2(8.0, -34.0), name, theme::TEXT);
-                    let ai=shot.review_asset(self.media_filter,self.settings.link_raw).and_then(|asset|asset.ai);
+                    let ai=shot.review_asset(self.media_filter,self.settings.link_raw).and_then(|asset|asset.ai.as_ref());
                     if let Some(choice)=ai {
-                        let rating=choice.rating;
+                        let rating=&choice.rating;
                         let label=format!("AI {}%",rating.confidence);
                         let galley=ui.painter().layout_no_wrap(label,egui::FontId::proportional(11.0),palette.color(rating.decision));
                         let pos=rect.left_top()+egui::vec2(8.0,7.0);
@@ -223,8 +223,16 @@ impl App {
                         ui.painter().line_segment([mark + egui::vec2(-3.0, 0.0), mark + egui::vec2(-1.0, 2.0)], egui::Stroke::new(1.5, theme::BACKGROUND));
                         ui.painter().line_segment([mark + egui::vec2(-1.0, 2.0), mark + egui::vec2(3.0, -2.0)], egui::Stroke::new(1.5, theme::BACKGROUND));
                     }
-                    let suggestion=ai
-                        .map(|c|format!("AI suggestion: {} · {}% confidence · {}% threshold{}\n",c.rating.decision.label(),c.rating.confidence,c.minimum,if c.manual{" · manual override"}else{""})).unwrap_or_default();
+                    let mut suggestion = String::new();
+                    if let Some(choice) = ai {
+                        suggestion = format!("AI suggestion: {} · {}% confidence · {}% threshold{}\n",
+                            choice.rating.decision.label(), choice.rating.confidence, choice.minimum,
+                            if choice.manual { " · manual override" } else { "" });
+                        if let Some(reason) = &choice.rating.reason {
+                            suggestion.push_str(reason);
+                            suggestion.push('\n');
+                        }
+                    }
                     response.on_hover_text(format!("{suggestion}{}\nCtrl-click: toggle selection · Shift-click: range\nRight-click: actions", shot.assets.iter().map(|a| format!("{} · {} · {} bytes", a.name, a.kind.label(), a.size)).collect::<Vec<_>>().join("\n")));
                 }
             });

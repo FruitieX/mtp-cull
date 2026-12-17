@@ -198,7 +198,7 @@ impl Session {
             .iter()
             .flat_map(|s| &s.assets)
             .filter(|a| !a.key.starts_with("ephemeral-"))
-            .filter_map(|a| Some((a.key.clone(), a.ai?)))
+            .filter_map(|a| Some((a.key.clone(), a.ai.clone()?)))
             .collect()
     }
     pub fn restore(
@@ -209,7 +209,7 @@ impl Session {
         for asset in self.shots.iter_mut().flat_map(|s| &mut s.assets) {
             if let Some(decision) = decisions.get(&asset.key) {
                 asset.decision = *decision;
-                asset.ai = scores.get(&asset.key).copied().filter(|c| {
+                asset.ai = scores.get(&asset.key).cloned().filter(|c| {
                     !asset.key.starts_with("ephemeral-") && (c.manual || c.decision() == *decision)
                 });
             }
@@ -373,7 +373,7 @@ pub fn scan_local(root: PathBuf, raw: Option<PathBuf>, pairing: &PairingRule) ->
 }
 
 /// A model suggestion belongs to the same asset as its review decision.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AiChoice {
     pub rating: crate::ai::Rating,
     pub manual: bool,
@@ -381,7 +381,7 @@ pub struct AiChoice {
 }
 
 impl AiChoice {
-    pub fn decision(self) -> Decision {
+    pub fn decision(&self) -> Decision {
         if self.rating.confidence >= self.minimum {
             self.rating.decision
         } else {
@@ -411,7 +411,7 @@ impl History {
             if let Some(shot) = session.shots.get_mut(index) {
                 let target = shot.effective_kind(shot.review_kind(kind), linked);
                 for asset in shot.assets.iter_mut().filter(|a| a.kind == target) {
-                    let ai = asset.ai.map(|c| AiChoice { manual: true, ..c });
+                    let ai = asset.ai.clone().map(|c| AiChoice { manual: true, ..c });
                     self.update(asset, (decision, ai));
                 }
             }
@@ -429,7 +429,7 @@ impl History {
             if let Some(shot) = session.shots.get_mut(index) {
                 let target = shot.effective_kind(shot.review_kind(kind), linked);
                 for asset in shot.assets.iter_mut().filter(|a| a.kind == target) {
-                    self.update(asset, state);
+                    self.update(asset, state.clone());
                 }
             }
         }
@@ -437,12 +437,12 @@ impl History {
     }
 
     fn update(&mut self, asset: &mut Asset, after: State) {
-        let before = (asset.decision, asset.ai);
+        let before = (asset.decision, asset.ai.clone());
         if before != after {
             self.pending
                 .entry(asset.id.clone())
-                .or_insert((before, after))
-                .1 = after;
+                .and_modify(|pair| pair.1 = after.clone())
+                .or_insert_with(|| (before, after.clone()));
             (asset.decision, asset.ai) = after;
         }
     }
@@ -459,7 +459,7 @@ impl History {
             let shot = &mut session.shots[index];
             let target = shot.effective_kind(shot.review_kind(kind), linked);
             for asset in shot.assets.iter_mut().filter(|a| a.kind == target) {
-                if let Some(mut choice) = asset.ai.filter(|c| !c.manual) {
+                if let Some(mut choice) = asset.ai.clone().filter(|c| !c.manual) {
                     choice.minimum = minimum;
                     self.update(asset, (choice.decision(), Some(choice)));
                 }
@@ -497,11 +497,11 @@ impl History {
 fn replay(session: &mut Session, changes: &[Change], forward: bool) {
     let changes: HashMap<_, _> = changes
         .iter()
-        .map(|(id, before, after)| (id, if forward { *after } else { *before }))
+        .map(|(id, before, after)| (id, if forward { after } else { before }))
         .collect();
     for asset in session.shots.iter_mut().flat_map(|s| &mut s.assets) {
         if let Some(decision) = changes.get(&asset.id) {
-            (asset.decision, asset.ai) = *decision;
+            (asset.decision, asset.ai) = (*decision).clone();
         }
     }
 }

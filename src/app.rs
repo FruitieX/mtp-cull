@@ -1434,24 +1434,25 @@ impl App {
         let decision = shot.map_or(Decision::Unreviewed, |shot| {
             shot.decision(shot.review_kind(self.media_filter), self.settings.link_raw)
         });
+        let ai = shot
+            .and_then(|s| s.review_asset(self.media_filter, self.settings.link_raw))
+            .and_then(|a| a.ai.as_ref());
         ViewImage {
             name: shot.map_or_else(|| "No image".into(), |s| s.name.clone()),
             status_color: theme::DecisionPalette::new(self.settings.colourblind).color(decision),
-            status_label: shot
-                .and_then(|s| s.review_asset(self.media_filter, self.settings.link_raw))
-                .and_then(|a| a.ai)
-                .map_or_else(
-                    || decision.label().to_owned(),
-                    |c| {
-                        format!(
-                            "{}{} · AI {} {}%",
-                            decision.label(),
-                            if c.manual { " (manual)" } else { "" },
-                            c.rating.decision.label(),
-                            c.rating.confidence
-                        )
-                    },
-                ),
+            ai_reason: ai.and_then(|c| c.rating.reason.clone()),
+            status_label: ai.map_or_else(
+                || decision.label().to_owned(),
+                |c| {
+                    format!(
+                        "{}{} · AI {} {}%",
+                        decision.label(),
+                        if c.manual { " (manual)" } else { "" },
+                        c.rating.decision.label(),
+                        c.rating.confidence
+                    )
+                },
+            ),
             key: path.clone().map(|p| {
                 if self.canvas.native() {
                     if self.canvas.needs_focus() {
@@ -3184,6 +3185,7 @@ mod tests {
                 rating: crate::ai::Rating {
                     decision,
                     confidence,
+                    reason: None,
                 },
                 minimum: 80,
             };
@@ -3195,7 +3197,7 @@ mod tests {
                 .iter()
                 .map(|shot| {
                     let asset = shot.review_asset(None, true).unwrap();
-                    (asset.decision, asset.ai.map(|a| a.minimum))
+                    (asset.decision, asset.ai.as_ref().map(|a| a.minimum))
                 })
                 .collect::<Vec<_>>()
         };
@@ -3253,6 +3255,7 @@ mod tests {
         let rating = |decision, confidence| crate::ai::Rating {
             decision,
             confidence,
+            reason: Some("Clear detail.".into()),
         };
         let scores = vec![
             (0, rating(Decision::Keep, 62)),
@@ -3298,6 +3301,12 @@ mod tests {
         app.install(scan());
         let session = app.session.as_mut().unwrap();
         assert_eq!(session.scores().len(), 3);
+        assert!(
+            session
+                .scores()
+                .values()
+                .all(|choice| choice.rating.reason.as_deref() == Some("Clear detail."))
+        );
         assert!(
             session.shots[0]
                 .review_asset(Some(Kind::Raw), false)

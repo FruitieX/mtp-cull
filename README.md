@@ -215,7 +215,10 @@ The app uses the launcher key only when the endpoint matches and no saved key ex
    an explicit Reject stay unreviewed. Repeated comparisons can incur additional
    provider charges. Cancelling cannot recall an in-flight request.
 4. On completion, the reel shows each photo’s confidence and the viewer
-   shows its suggested decision. The app marks Keep and Reject suggestions
+   shows its suggested decision. When the model supplies a short explanation,
+   it appears below the viewer status and in the thumbnail tooltip. It stays
+   with the original suggestion across threshold changes and sessions.
+   The app marks Keep and Reject suggestions
    at or above the last confidence threshold (initially 80%). Undo reverses
    the completed scan in one step. The scores are model estimates.
 5. Select scored shots and drag **AI confidence** in the toolbar at any time,
