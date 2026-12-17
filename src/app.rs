@@ -1617,7 +1617,7 @@ impl App {
                     self.command(Command::Import);
                 }
                 if self.session.is_some() && ui.button("AI cull…").clicked() {
-                    self.ai = Some(ai_dialog::Dialog::new());
+                    self.ai = Some(ai_dialog::Dialog::new(self.settings.ai_options));
                 }
             });
         });

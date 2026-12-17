@@ -184,14 +184,24 @@ The app uses the launcher key only when the endpoint matches and no saved key ex
 
 1. Ctrl-click shots, Shift-click a range or press Ctrl+A for all visible shots.
    Choose **AI cull…** and check the eligible count. Only selected shots are sent.
-2. Choose **Reject only** to leave good shots for manual review, or **Reject and
-   pick** to allow Keep suggestions too. Conservative targets obvious failures,
-   Balanced also compares near-duplicates, and Strict asks for fewer redundant takes.
-3. **Start AI pass** sends re-encoded 1024 px JPEG previews without original
-   filenames or EXIF. Each request compares up to six shots in reel order
-   and has a 900-second timeout.
-   Similar shots in different batches are judged independently. Provider charges
-   may apply. Cancelling discards results but cannot recall an in-flight request.
+2. **Adaptive** starts with one pick per burst and allows up to two more for
+   distinct moments. **Best only** caps picks at one. **Best 2–3** asks for up
+   to three. **Reject only** leaves contenders for manual selection. An unusable
+   burst can have zero picks. Conservative, Balanced and Strict control how
+   readily the model rejects photos.
+3. Choose **Start AI pass**. The worker groups similar captures using the burst
+   interval and similarity distance in Settings → Review, even when reel grouping
+   is off. Without capture times it checks neighboring shots for very similar
+   colors and structure. Use **Treat selection as one burst** to compare a
+   hand-picked series together regardless of timing. Ungrouped shots are
+   assessed individually.
+
+   Each request sends up to six 1024 px JPEG previews without filenames or
+   EXIF, with a 900-second timeout. For large bursts, the strongest candidates
+   from each batch compete in further rounds until they fit in one final
+   comparison. Only the final round can award Keep. Eliminated shots without
+   an explicit Reject stay unreviewed. Repeated comparisons can incur additional
+   provider charges. Cancelling cannot recall an in-flight request.
 4. Review the thumbnails and drag **Minimum confidence** (initially 80%) to
    change which suggestions qualify without another request. Scores are the
    model's own estimates, not measured accuracy. Uncheck individual suggestions
@@ -204,8 +214,10 @@ The app uses the launcher key only when the endpoint matches and no saved key ex
    Ctrl+Z reverses one drag, including the previous thresholds. Decision filters
    refresh on release. A manual decision takes that shot out of slider control.
 
-Changing the slider never sends another request. Scores last until the session
-closes. Applied decisions persist as usual.
+The next pass remembers the last policy, strictness, grouping choice and
+minimum confidence, including adjustments made after applying. Changing the
+slider never sends another request. Scores last until the session closes.
+Applied decisions persist as usual.
 
 Only unreviewed targets with an available JPEG and no pairing conflict qualify.
 Wait for camera staging to finish to include all eligible camera shots. Normal
@@ -298,8 +310,8 @@ cargo clippy --locked --all-targets -- -D warnings
 To check a vision endpoint, set `MTP_CULL_TEST_ENDPOINT` and
 `MTP_CULL_TEST_MODEL`. For authenticated endpoints inject `MTP_CULL_TEST_KEY`
 through a secret manager. Run
-`cargo test --locked live_vision_pass -- --ignored --nocapture` to send six
-synthetic JPEGs in both culling modes. This checks response compatibility.
+`cargo test --locked live_vision_pass -- --ignored --nocapture` to send seven
+synthetic JPEGs through multiple rounds in Reject only and Adaptive modes. This checks response compatibility.
 The test prints suggestions for inspection and makes no quality assertions.
 
 `scripts/build-windows.ps1 -Test` checks and builds the SIMD version.

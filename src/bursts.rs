@@ -27,14 +27,23 @@ pub fn group(
     window_ms: i64,
     distance: u32,
 ) -> HashMap<usize, u32> {
-    let mut ordered = shots
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| {
-            let p = s.preview()?;
-            let f = features.get(p)?;
-            Some((i, p, f, f.time?))
-        })
+    group_features(
+        shots.iter().enumerate().filter_map(|(i, s)| {
+            let path = s.preview()?;
+            Some((i, path, *features.get(path)?))
+        }),
+        window_ms,
+        distance,
+    )
+}
+
+pub fn group_features<'a>(
+    photos: impl Iterator<Item = (usize, &'a std::path::Path, Feature)>,
+    window_ms: i64,
+    distance: u32,
+) -> HashMap<usize, u32> {
+    let mut ordered = photos
+        .filter_map(|(i, p, f)| Some((i, p, f, f.time?)))
         .collect::<Vec<_>>();
     ordered.sort_by_key(|s| s.3);
     let mut groups = HashMap::new();

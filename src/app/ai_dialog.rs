@@ -1,5 +1,5 @@
 use super::{App, Command, Decision, Kind, egui, theme};
-use crate::ai::{self, Changes, Event, Job, Options, Strength};
+use crate::ai::{self, Changes, Event, Job, Options, Policy, Strength};
 use std::{path::PathBuf, sync::mpsc::TryRecvError, time::Duration};
 
 enum Stage {
@@ -13,9 +13,9 @@ pub(super) struct Dialog {
     stage: Stage,
 }
 impl Dialog {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(options: Options) -> Self {
         Self {
-            options: Options::default(),
+            options,
             stage: Stage::Setup,
         }
     }
@@ -23,8 +23,11 @@ impl Dialog {
         if let Stage::Running(job) = &mut self.stage {
             self.stage = loop {
                 match job.events.try_recv() {
+                    Ok(Event::Phase(phase)) => job.phase = phase,
                     Ok(Event::Progress(done)) => job.done = done,
-                    Ok(Event::Done(Ok(changes))) => break Stage::Review(Review::new(changes)),
+                    Ok(Event::Done(Ok(changes))) => {
+                        break Stage::Review(Review::new(changes, self.options.minimum));
+                    }
                     Ok(Event::Done(Err(error))) => break Stage::Failed(error.to_string()),
                     Err(TryRecvError::Disconnected) => {
                         break Stage::Failed("AI worker stopped.".into());
@@ -43,10 +46,10 @@ struct Review {
 }
 
 impl Review {
-    fn new(changes: Changes) -> Self {
+    fn new(changes: Changes, minimum: u8) -> Self {
         Self {
             changes,
-            minimum: 80,
+            minimum,
             excluded: Default::default(),
         }
     }
@@ -129,7 +132,7 @@ impl App {
             .collect()
     }
 
-    fn ai_setup(&self, ui: &mut egui::Ui, dialog: &mut Dialog) -> bool {
+    fn ai_setup(&mut self, ui: &mut egui::Ui, dialog: &mut Dialog) -> bool {
         ui.label(format!(
             "{} selected · Ctrl+A selects all visible shots in the reel",
             self.reel_selection.indices.len()
@@ -145,16 +148,30 @@ impl App {
         ui.strong(format!("{} eligible · {target}", photos.len()));
         ui.label("Only unreviewed shots with an available JPEG and no pairing conflicts. Wait for camera staging to include more photos.");
         ui.separator();
-        ui.radio_value(
-            &mut dialog.options.picks,
-            false,
-            "Reject only · leave good shots for me",
+        ui.horizontal_wrapped(|ui| {
+            for (policy, label) in [
+                (Policy::Adaptive, "Adaptive"),
+                (Policy::Best, "Best only"),
+                (Policy::Few, "Best 2–3"),
+                (Policy::RejectOnly, "Reject only"),
+            ] {
+                ui.selectable_value(&mut dialog.options.policy, policy, label);
+            }
+        });
+        ui.label(match dialog.options.policy {
+            Policy::Adaptive => "Pick one per burst, plus up to two distinct moments.",
+            Policy::Best => "Pick at most one usable frame per burst.",
+            Policy::Few => "Pick up to three strong frames per burst.",
+            Policy::RejectOnly => "Leave the strongest candidates for manual selection.",
+        });
+        ui.checkbox(
+            &mut dialog.options.one_burst,
+            "Treat selection as one burst",
         );
-        ui.radio_value(
-            &mut dialog.options.picks,
-            true,
-            "Reject and pick · mark standout shots Keep",
-        );
+        if !dialog.options.one_burst {
+            ui.label("Auto groups similar captures using Review settings. Without capture times, only very similar neighbors are grouped.");
+        }
+        ui.separator();
         ui.horizontal(|ui| {
             ui.selectable_value(
                 &mut dialog.options.strength,
@@ -170,13 +187,18 @@ impl App {
             Strength::Strict => "Also reject weak compositions and redundant takes.",
         });
         ui.separator();
+        ui.add(
+            egui::Slider::new(&mut dialog.options.minimum, 0..=100)
+                .suffix("%")
+                .text("Minimum confidence"),
+        );
         let config = &self.settings.ai;
         let ready = config.url().is_ok() && !config.model.trim().is_empty();
         if ready {
             ui.label(format!("{} · {}", config.model, config.endpoint));
             ui.label(format!(
-                "Send {} resized JPEGs ({} px long edge) in {} requests. Provider charges may apply. Review suggestions before applying.",
-                photos.len(), ai::EDGE, photos.len().div_ceil(ai::BATCH)
+                "Send {} resized JPEGs ({} px long edge) in groups of up to {}. Large bursts resend finalists for comparison. Provider charges may apply.",
+                photos.len(), ai::EDGE, ai::BATCH
             ));
             if config.url().unwrap().starts_with("http:") {
                 ui.colored_label(theme::REJECT, "HTTP sends images and any key unencrypted.");
@@ -192,11 +214,14 @@ impl App {
                 )
                 .clicked()
             {
+                self.settings.ai_options = dialog.options;
+                self.store.save_settings(&self.settings);
                 dialog.stage = Stage::Running(Job::start(
-                    config.clone(),
+                    self.settings.ai.clone(),
                     self.api_key.clone(),
                     dialog.options,
                     photos,
+                    (self.settings.burst_window_ms, self.settings.burst_distance),
                 ));
             }
             ui.button("AI settings…").clicked()
@@ -298,6 +323,7 @@ impl App {
                 });
             self.history
                 .apply_batch(session, choices, self.media_filter, self.settings.link_raw);
+            self.settings.ai_options.minimum = review.minimum;
             self.save();
             self.refresh_visible();
             return true;
@@ -343,6 +369,7 @@ impl App {
         // Keep the filtered reel stable until release, even as its badges change.
         if self.history.adjusting() && !ui.input(|i| i.pointer.primary_down()) {
             self.history.finish();
+            self.settings.ai_options.minimum = minimum;
             self.save();
             self.refresh_visible();
         }
@@ -359,14 +386,19 @@ impl App {
             ui.heading("AI culling");
             match &mut dialog.stage {
                 Stage::Setup => {
-                    if self.ai_setup(ui, &mut dialog) {
+                    if egui::ScrollArea::vertical()
+                        .max_height((ctx.content_rect().height() - 110.0).max(120.0))
+                        .show(ui, |ui| self.ai_setup(ui, &mut dialog))
+                        .inner
+                    {
                         self.command(Command::Settings);
                         self.settings_tab = 3;
                         close = true;
                     }
                 }
                 Stage::Running(job) => {
-                    ui.label(format!("Analyzing photos · {} of {}", job.done, job.total));
+                    ui.label(&job.phase);
+                    ui.label(format!("Completed {} of {} photos", job.done, job.total));
                     ui.add(egui::ProgressBar::new(job.done as f32 / job.total as f32));
                     ui.label("Cancel discards all suggestions. A request already sent may finish.");
                     ctx.request_repaint_after(Duration::from_millis(150));
@@ -395,29 +427,32 @@ mod tests {
     use super::*;
     #[test]
     fn threshold_is_inclusive_and_preserves_manual_exclusions() {
-        let mut review = Review::new(vec![
-            (
-                2,
-                ai::Rating {
-                    decision: Decision::Keep,
-                    confidence: 79,
-                },
-            ),
-            (
-                4,
-                ai::Rating {
-                    decision: Decision::Reject,
-                    confidence: 80,
-                },
-            ),
-            (
-                7,
-                ai::Rating {
-                    decision: Decision::Keep,
-                    confidence: 95,
-                },
-            ),
-        ]);
+        let mut review = Review::new(
+            vec![
+                (
+                    2,
+                    ai::Rating {
+                        decision: Decision::Keep,
+                        confidence: 79,
+                    },
+                ),
+                (
+                    4,
+                    ai::Rating {
+                        decision: Decision::Reject,
+                        confidence: 80,
+                    },
+                ),
+                (
+                    7,
+                    ai::Rating {
+                        decision: Decision::Keep,
+                        confidence: 95,
+                    },
+                ),
+            ],
+            80,
+        );
         assert_eq!(
             review.accepted(),
             [(4, Decision::Reject), (7, Decision::Keep)]

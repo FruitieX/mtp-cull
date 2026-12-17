@@ -234,6 +234,30 @@ mod tests {
         }
     }
     #[test]
+    fn ai_pass_options_survive_restart_and_default_for_existing_users() {
+        use crate::ai::{Options, Policy, Strength};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("review.sqlite3");
+        let options = Options {
+            policy: Policy::Few,
+            strength: Strength::Strict,
+            one_burst: true,
+            minimum: 67,
+        };
+        {
+            let store = Store::at(path.clone()).unwrap();
+            store.save_settings(&Settings {
+                ai_options: options,
+                ..Default::default()
+            });
+        }
+        let store = Store::at(path).unwrap();
+        assert_eq!(store.settings().unwrap().ai_options, options);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.ai_options.policy, Policy::Adaptive);
+        assert_eq!(old.ai_options.minimum, 80);
+    }
+    #[test]
     fn recent_sources_survive_restart_and_older_settings_default_to_empty_history() {
         use crate::recent_sources::RecentSource;
         let directory = tempfile::tempdir().unwrap();

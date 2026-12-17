@@ -206,6 +206,7 @@ impl Session {
 #[serde(default)]
 pub struct Settings {
     pub ai: crate::ai::Config,
+    pub ai_options: crate::ai::Options,
     pub colourblind: bool,
     pub link_raw: bool,
     pub include_videos: bool,
@@ -237,6 +238,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             ai: Default::default(),
+            ai_options: Default::default(),
             colourblind: false,
             link_raw: true,
             include_videos: true,
