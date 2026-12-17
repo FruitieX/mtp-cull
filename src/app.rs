@@ -437,10 +437,12 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        if !self.visible.contains(&self.selected)
-            && let Some(&first) = self.visible.first()
+        // When a decision removes the current shot, stay at its position
+        // in source order, falling back to the last survivor at the end.
+        if !self.visible.is_empty()
+            && let Err(next) = self.visible.binary_search(&previous)
         {
-            self.selected = first;
+            self.selected = self.visible[next.min(self.visible.len() - 1)];
         }
         self.reel_selection.retain_visible(&self.visible);
         if self.visible.contains(&self.selected)
@@ -3388,6 +3390,29 @@ mod tests {
         app.install(review::scan_local(photos, None, &PairingRule::default()).unwrap());
         app
     }
+    #[test]
+    fn filtered_decisions_follow_the_next_survivor_then_the_previous_at_the_end() {
+        for advance in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut app = fixture_app(root.path());
+            app.settings.auto_advance = advance;
+            app.media_filter = Some(Kind::Jpeg);
+            app.refresh_visible();
+            app.command(Command::SelectAll);
+            app.command(Command::Reject);
+            app.command(Command::FilterReject);
+            assert_eq!(app.visible, [0, 1, 2]);
+            app.navigate(1);
+            app.command(Command::Keep);
+            assert_eq!(app.visible, [0, 2]);
+            assert_eq!(app.selected, 2);
+            assert!(app.reel_selection.indices.contains(&2));
+            app.command(Command::Keep);
+            assert_eq!(app.visible, [0]);
+            assert_eq!(app.selected, 0);
+        }
+    }
+
     #[test]
     fn empty_filters_never_leave_hidden_edit_targets_or_change_their_decisions() {
         let root = tempfile::tempdir().unwrap();
