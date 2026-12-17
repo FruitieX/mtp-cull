@@ -152,7 +152,8 @@ struct App {
     preset_error: Option<String>,
     quick_import: Option<quick_import::Run>,
     taskbar: crate::taskbar::Taskbar,
-    ai: Option<ai_dialog::Dialog>,
+    ai_setup: Option<crate::ai::Options>,
+    ai_scan: Option<ai_dialog::Scan>,
     api_key: String,
     draft_api_key: String,
     settings_open: bool,
@@ -258,7 +259,8 @@ impl App {
             preset_error,
             quick_import: None,
             taskbar: Default::default(),
-            ai: None,
+            ai_setup: None,
+            ai_scan: None,
             draft_api_key: String::new(),
             settings_open: false,
             settings_tab: 0,
@@ -298,6 +300,7 @@ impl App {
                 &session.id,
                 SavedReview {
                     decisions: session.selections(),
+                    scores: session.scores(),
                     selected: key(self.selected),
                     pinned: self.pinned.and_then(key),
                     center: Some([self.canvas.viewport.center.x, self.canvas.viewport.center.y]),
@@ -315,7 +318,17 @@ impl App {
     }
     fn install(&mut self, mut session: Session) {
         let mut reconciliation = String::new();
-        let carried=self.session.as_ref().filter(|old|old.id!=session.id && matches!((&old.source,&session.source),(Source::Local{root:a,..},Source::Local{root:b,..}) if a==b)).map(Session::selections);
+        let carried = self
+            .session
+            .as_ref()
+            .filter(|old| {
+                old.id != session.id
+                    && matches!(
+                        (&old.source, &session.source),
+                        (Source::Local { root: a, .. }, Source::Local { root: b, .. }) if a == b
+                    )
+            })
+            .map(|s| (s.selections(), s.scores()));
         let mut saved = None;
         match self.store.review(&session.id) {
             Ok(review) => {
@@ -325,7 +338,7 @@ impl App {
                     .keys()
                     .filter(|key| !current.contains_key(*key))
                     .count();
-                session.restore(decisions);
+                session.restore(decisions, &review.scores);
                 if missing > 0 {
                     reconciliation = format!(
                         " {missing} previous asset records could not be matched; review changed files again."
@@ -335,11 +348,12 @@ impl App {
             }
             Err(error) => self.error = Some(error.to_string()),
         }
-        if let Some(carried) = carried {
-            session.restore(&carried);
+        if let Some((decisions, scores)) = carried {
+            session.restore(&decisions, &scores);
         }
         self.remember_source(&session.source);
-        self.ai = None;
+        self.ai_setup = None;
+        self.ai_scan = None;
         self.session = Some(session);
         self.selected = 0;
         self.reel_selection = crate::reel::Selection::default();
@@ -494,6 +508,15 @@ impl App {
             }]
         };
         if let Some(session) = &mut self.session {
+            if let Some(scan) = &mut self.ai_scan {
+                for &i in &indices {
+                    if let Some(a) =
+                        session.shots[i].review_asset(self.media_filter, self.settings.link_raw)
+                    {
+                        scan.edited.insert(a.id.clone());
+                    }
+                }
+            }
             self.history.apply(
                 session,
                 &indices,
@@ -602,7 +625,8 @@ impl App {
                 }
                 self.save();
                 self.send(MtpRequest::CloseSession);
-                self.ai = None;
+                self.ai_setup = None;
+                self.ai_scan = None;
                 self.session = None;
                 self.loader = None;
                 self.cache.clear();
@@ -1404,7 +1428,21 @@ impl App {
         ViewImage {
             name: shot.map_or_else(|| "No image".into(), |s| s.name.clone()),
             status_color: theme::DecisionPalette::new(self.settings.colourblind).color(decision),
-            status_label: decision.label(),
+            status_label: shot
+                .and_then(|s| s.review_asset(self.media_filter, self.settings.link_raw))
+                .and_then(|a| a.ai)
+                .map_or_else(
+                    || decision.label().to_owned(),
+                    |c| {
+                        format!(
+                            "{}{} · AI {} {}%",
+                            decision.label(),
+                            if c.manual { " (manual)" } else { "" },
+                            c.rating.decision.label(),
+                            c.rating.confidence
+                        )
+                    },
+                ),
             key: path.clone().map(|p| {
                 if self.canvas.native() {
                     if self.canvas.needs_focus() {
@@ -1615,9 +1653,6 @@ impl App {
                     .clicked()
                 {
                     self.command(Command::Import);
-                }
-                if self.session.is_some() && ui.button("AI cull…").clicked() {
-                    self.ai = Some(ai_dialog::Dialog::new(self.settings.ai_options));
                 }
             });
         });
@@ -1959,6 +1994,7 @@ impl App {
         }
     }
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.ai_progress(ui);
         if !self.camera_busy
             && self.import.is_none()
             && let Some(message) = &self.message
@@ -2620,7 +2656,8 @@ impl eframe::App for App {
         let start = Instant::now();
         let ctx = ui.ctx().clone();
         self.poll();
-        if self.ai.is_none() && !self.history.adjusting() {
+        self.poll_ai(&ctx);
+        if !self.history.adjusting() {
             self.shortcuts(&ctx);
         }
         self.demands.clear();
@@ -2646,6 +2683,7 @@ impl eframe::App for App {
             .frame(theme::panel())
             .show(ui, |ui| {
                 self.toolbar(ui);
+                self.ai_setup_panel(ui);
                 self.ai_threshold(ui);
             });
         egui::Panel::bottom("status")
@@ -2818,7 +2856,7 @@ impl eframe::App for App {
                 }
             });
         self.dialogs(&ctx);
-        self.ai_dialog(&ctx);
+
         if let Some(session) = &self.session {
             let native = self.canvas.native();
             let focus = self.canvas.needs_focus();
@@ -3077,6 +3115,7 @@ mod tests {
         .enumerate()
         .map(|(i, (decision, confidence))| {
             let choice = review::AiChoice {
+                manual: false,
                 rating: crate::ai::Rating {
                     decision,
                     confidence,
@@ -3137,10 +3176,97 @@ mod tests {
         app.history.apply(session, &[1], None, true, Decision::Keep);
         app.history.adjust(session, 0..3, None, true, 100);
         app.history.finish();
-        assert_eq!(state(session)[1], (Decision::Keep, None));
+        assert_eq!(state(session)[1], (Decision::Keep, Some(70)));
         app.history.undo(session);
         app.history.undo(session);
         assert_eq!(state(session), after);
+    }
+
+    #[test]
+    fn background_scan_keeps_original_targets_and_restores_scores_after_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let rating = |decision, confidence| crate::ai::Rating {
+            decision,
+            confidence,
+        };
+        let scores = vec![
+            (0, rating(Decision::Keep, 62)),
+            (1, rating(Decision::Reject, 95)),
+            (2, rating(Decision::Unreviewed, 51)),
+        ];
+        {
+            let mut app = fixture_app(root.path());
+            app.reel_selection.single(1);
+            app.command(Command::Keep);
+            app.media_filter = Some(Kind::Raw);
+            app.settings.link_raw = false;
+            app.reel_selection.single(2);
+            app.apply_scan(scores, Some(Kind::Jpeg), true, &Default::default());
+            assert_eq!(
+                app.reel_selection
+                    .indices
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                [2]
+            );
+            app.command(Command::Undo);
+            assert!(
+                app.session
+                    .as_ref()
+                    .unwrap()
+                    .shots
+                    .iter()
+                    .flat_map(|s| &s.assets)
+                    .all(|a| a.ai.is_none())
+            );
+            app.command(Command::Redo);
+        }
+        let mut app = App::with_store(
+            Store::at(root.path().join("test.sqlite3")).unwrap(),
+            root.path().join("presets.json"),
+        )
+        .unwrap();
+        let scan = || {
+            review::scan_local(root.path().join("photos"), None, &PairingRule::default()).unwrap()
+        };
+        app.install(scan());
+        let session = app.session.as_mut().unwrap();
+        assert_eq!(session.scores().len(), 3);
+        assert!(
+            session.shots[0]
+                .review_asset(Some(Kind::Raw), false)
+                .unwrap()
+                .ai
+                .is_none()
+        );
+        assert_eq!(
+            session.shots[0].decision(Kind::Jpeg, false),
+            Decision::Unreviewed
+        );
+        app.history.adjust(session, 0..3, None, true, 60);
+        app.history.finish();
+        assert_eq!(session.shots[0].decision(Kind::Jpeg, false), Decision::Keep);
+        assert_eq!(session.shots[1].decision(Kind::Jpeg, false), Decision::Keep);
+        assert_eq!(
+            session.shots[2].decision(Kind::Jpeg, false),
+            Decision::Unreviewed
+        );
+        app.reel_selection.single(1);
+        app.restore_ai();
+        assert_eq!(
+            app.session.as_ref().unwrap().shots[1].decision(Kind::Jpeg, false),
+            Decision::Reject
+        );
+        std::fs::write(root.path().join("photos/A.JPG"), b"changed").unwrap();
+        app.install(scan());
+        assert!(
+            app.session.as_ref().unwrap().shots[0]
+                .review_asset(None, true)
+                .unwrap()
+                .ai
+                .is_none()
+        );
     }
 
     #[test]

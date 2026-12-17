@@ -92,7 +92,7 @@ impl Default for Options {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Rating {
     pub decision: Decision,
     pub confidence: u8,
@@ -554,6 +554,13 @@ mod tests {
                                 Rating {
                                     decision: Decision::Keep,
                                     confidence: 78
+                                }
+                            ),
+                            (
+                                5,
+                                Rating {
+                                    decision: Decision::Unreviewed,
+                                    confidence: 50
                                 }
                             ),
                             (

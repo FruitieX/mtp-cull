@@ -45,6 +45,7 @@ fn groups(
     one_burst: bool,
     (window, distance): (i64, u32),
     cancel: &AtomicBool,
+    mut progress: impl FnMut(usize),
 ) -> Result<Vec<(bool, Vec<usize>)>> {
     if one_burst || photos.len() < 2 {
         return Ok(vec![(photos.len() > 1, (0..photos.len()).collect())]);
@@ -59,6 +60,9 @@ fn groups(
         let picture = image_cache::decode(&Key::fit(path.clone(), 512))
             .map_err(|_| eyre!("Could not decode JPEG for burst detection."))?;
         features.push(picture.feature);
+        if i % 5 == 0 {
+            progress(i + 1);
+        }
         // Without EXIF, require both a close hash and very similar color
         // samples. A blank frame and a blue sky can have identical hashes.
         if picture.feature.time.is_none() {
@@ -117,7 +121,7 @@ fn groups(
 fn compare(
     mut candidates: Vec<usize>,
     policy: Policy,
-    mut ask: impl FnMut(&[usize]) -> Result<Vec<Assessment>>,
+    mut ask: impl FnMut(&[usize], usize) -> Result<Vec<Assessment>>,
 ) -> Result<Changes> {
     let mut result = Vec::new();
     let limit = if policy == Policy::Best { 1 } else { 3 };
@@ -129,7 +133,7 @@ fn compare(
                 next.extend_from_slice(batch);
                 continue;
             }
-            let ratings = ask(batch)?;
+            let ratings = ask(batch, result.len())?;
             ensure!(
                 ratings.len() == batch.len()
                     && ratings.iter().all(|r| r.quality.is_some_and(|q| q <= 100)),
@@ -148,13 +152,15 @@ fn compare(
             for (rank, (position, assessment)) in ranked.into_iter().enumerate() {
                 if !final_round && rank < limit {
                     next.push(position);
-                } else if assessment.rating.decision == Decision::Reject
-                    || (final_round
-                        && rank < limit
-                        && assessment.rating.decision == Decision::Keep
-                        && policy != Policy::RejectOnly)
-                {
-                    result.push((position, assessment.rating));
+                } else {
+                    let mut rating = assessment.rating;
+                    // Never promote an eliminated finalist when the slider moves.
+                    if rating.decision == Decision::Keep
+                        && (!final_round || rank >= limit || policy == Policy::RejectOnly)
+                    {
+                        rating.decision = Decision::Unreviewed;
+                    }
+                    result.push((position, rating));
                 }
             }
         }
@@ -177,12 +183,18 @@ pub(super) fn cull(
     let mut changes = Vec::new();
     let mut done = 0;
     let mut requests = 0;
-    let groups = groups(photos, options.one_burst, grouping, cancel)?;
+    let groups = groups(photos, options.one_burst, grouping, cancel, |n| {
+        let _ = tx.send(Event::Phase(format!(
+            "Finding bursts · {n} of {} previews",
+            photos.len()
+        )));
+    })?;
     for (burst, group) in groups {
         let size = group.len();
 
         if burst {
-            let results = compare(group, options.policy, |batch| {
+            let results = compare(group, options.policy, |batch, completed| {
+                tx.send(Event::Progress(done + completed))?;
                 requests += 1;
                 tx.send(Event::Phase(format!(
                     "Comparing {size}-shot burst · request {requests}"
@@ -199,9 +211,7 @@ pub(super) fn cull(
                     "Reviewing individual photos · request {requests}"
                 )))?;
                 for (&position, assessment) in batch.iter().zip(ask(batch, false)?) {
-                    if assessment.rating.decision != Decision::Unreviewed {
-                        changes.push((position, assessment.rating));
-                    }
+                    changes.push((position, assessment.rating));
                 }
                 done += batch.len();
                 tx.send(Event::Progress(done))?;
@@ -242,7 +252,7 @@ mod tests {
                 (i, path)
             })
             .collect();
-        let groups = groups(&photos, false, (2000, 8), &AtomicBool::new(false)).unwrap();
+        let groups = groups(&photos, false, (2000, 8), &AtomicBool::new(false), |_| {}).unwrap();
         assert_eq!(
             groups,
             [(true, vec![0, 1, 2]), (true, vec![3, 4]), (false, vec![5])]
@@ -252,7 +262,7 @@ mod tests {
     #[test]
     fn best_of_thirty_compares_winners_and_discards_provisional_picks() {
         let mut rounds = vec![];
-        let changes = compare((0..30).collect(), Policy::Best, |batch| {
+        let changes = compare((0..30).collect(), Policy::Best, |batch, _| {
             rounds.push(batch.to_vec());
             Ok(batch
                 .iter()
@@ -305,7 +315,12 @@ mod tests {
                 },
             )
             .unwrap();
-            let indices: Vec<_> = result.iter().map(|(i, _)| *i).collect();
+            assert_eq!(result.len(), 41);
+            let indices: Vec<_> = result
+                .iter()
+                .filter(|(_, r)| r.decision == Decision::Keep)
+                .map(|(i, _)| *i)
+                .collect();
             if policy == Policy::Best {
                 assert_eq!(indices, [90]);
             } else {
@@ -316,7 +331,7 @@ mod tests {
 
     #[test]
     fn reject_only_leaves_finalists_and_close_alternatives_unreviewed() {
-        let result = compare((0..13).collect(), Policy::RejectOnly, |batch| {
+        let result = compare((0..13).collect(), Policy::RejectOnly, |batch, _| {
             Ok(batch
                 .iter()
                 .map(|&i| {
@@ -332,15 +347,23 @@ mod tests {
                 .collect())
         })
         .unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].0, 0);
-        assert_eq!(result[0].1.decision, Decision::Reject);
+        assert_eq!(result.len(), 13);
+        for (index, rating) in result {
+            assert_eq!(
+                rating.decision,
+                if index == 0 {
+                    Decision::Reject
+                } else {
+                    Decision::Unreviewed
+                }
+            );
+        }
     }
 
     #[test]
     fn missing_quality_fails_the_pass() {
         assert!(
-            compare(vec![0, 1], Policy::Best, |_| Ok(vec![
+            compare(vec![0, 1], Policy::Best, |_, _| Ok(vec![
                 scored(Decision::Reject, 5),
                 Assessment {
                     quality: None,

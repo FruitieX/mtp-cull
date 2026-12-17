@@ -31,6 +31,8 @@ impl App {
         let mut chosen = None;
         let mut context_target = None;
         let mut context_command = None;
+        let mut ai_setup = false;
+        let mut restore_ai = false;
         let follow = std::mem::take(&mut self.reel_follow);
         let scroll = if vertical {
             egui::ScrollArea::vertical()
@@ -113,6 +115,19 @@ impl App {
                             }
                         }
                         ui.separator();
+                        if ui.add_enabled(self.ai_scan.is_none(),egui::Button::new("AI cull…")).clicked(){
+                            context_target=Some(index);
+                            ai_setup=true;
+                            ui.close();
+                        }
+                        let manual=|i:usize|session.shots[i].review_asset(self.media_filter,self.settings.link_raw).and_then(|a|a.ai).is_some_and(|c|c.manual);
+                        let can_restore=if selected {self.reel_selection.indices.iter().copied().any(manual)}else{manual(index)};
+                        if can_restore && ui.button("Use AI scores").on_hover_text("Return manually overridden shots to AI control, using their saved thresholds.").clicked(){
+                            context_target=Some(index);
+                            restore_ai=true;
+                            ui.close();
+                        }
+                        ui.separator();
                         for (label, command) in [("Pin as A", Command::Pin), ("Strip / grid", Command::ReelMode), ("Select all", Command::SelectAll), ("Clear selection", Command::DeselectAll)] {
                             let item = theme::icon_button(ui, &button_text(label, command), theme::command_icon(command).unwrap());
                             #[cfg(feature = "ui-smoke")]
@@ -170,11 +185,20 @@ impl App {
                     }
                     let name = ui.painter().layout(shot.name.clone(), egui::FontId::proportional(12.0), theme::TEXT, rect.width() - 16.0);
                     ui.painter().with_clip_rect(rect).galley(rect.left_bottom() + egui::vec2(8.0, -34.0), name, theme::TEXT);
-                    let score=shot.review_asset(self.media_filter,self.settings.link_raw).and_then(|asset|asset.ai).map(|choice|format!(" · AI {}%",choice.rating.confidence)).unwrap_or_default();
-                    let detail = format!("{}{}{}{score}",
+                    let ai=shot.review_asset(self.media_filter,self.settings.link_raw).and_then(|asset|asset.ai);
+                    if let Some(choice)=ai {
+                        let rating=choice.rating;
+                        let label=format!("AI {}%",rating.confidence);
+                        let galley=ui.painter().layout_no_wrap(label,egui::FontId::proportional(11.0),palette.color(rating.decision));
+                        let pos=rect.left_top()+egui::vec2(8.0,7.0);
+                        ui.painter().rect_filled(egui::Rect::from_min_size(pos,galley.size()).expand(3.0),3.0,theme::BACKGROUND);
+                        ui.painter().galley(pos,galley,theme::TEXT);
+                    }
+                    let detail = format!("{}{}{}{}",
                         self.burst_groups.get(&index).map(|id| format!("B{id} · ")).unwrap_or_default(),
                         if self.pinned == Some(index) { "A · " } else { "" },
-                        if shot.conflict() { "PAIR CONFLICT" } else { decision.label() });
+                        if shot.conflict() { "PAIR CONFLICT" } else { decision.label() },
+                        if ai.is_some_and(|c|c.manual) {" · manual"} else {""});
                     ui.painter().with_clip_rect(rect).text(rect.left_bottom() + egui::vec2(8.0, -6.0), egui::Align2::LEFT_BOTTOM, detail, egui::FontId::proportional(11.0), if shot.conflict() { palette.reject } else { color });
                     if selected {
                         let mark = rect.right_top() + egui::vec2(-12.0, 12.0);
@@ -182,7 +206,9 @@ impl App {
                         ui.painter().line_segment([mark + egui::vec2(-3.0, 0.0), mark + egui::vec2(-1.0, 2.0)], egui::Stroke::new(1.5, theme::BACKGROUND));
                         ui.painter().line_segment([mark + egui::vec2(-1.0, 2.0), mark + egui::vec2(3.0, -2.0)], egui::Stroke::new(1.5, theme::BACKGROUND));
                     }
-                    response.on_hover_text(format!("{}\nCtrl-click: toggle selection · Shift-click: range\nRight-click: actions", shot.assets.iter().map(|a| format!("{} · {} · {} bytes", a.name, a.kind.label(), a.size)).collect::<Vec<_>>().join("\n")));
+                    let suggestion=ai
+                        .map(|c|format!("AI suggestion: {} · {}% confidence · {}% threshold{}\n",c.rating.decision.label(),c.rating.confidence,c.minimum,if c.manual{" · manual override"}else{""})).unwrap_or_default();
+                    response.on_hover_text(format!("{suggestion}{}\nCtrl-click: toggle selection · Shift-click: range\nRight-click: actions", shot.assets.iter().map(|a| format!("{} · {} · {} bytes", a.name, a.kind.label(), a.size)).collect::<Vec<_>>().join("\n")));
                 }
             });
         self.reel_viewport = egui::Rect::from_min_size(
@@ -202,6 +228,12 @@ impl App {
             }
             self.selected = index;
             self.canvas.active_a = false;
+        }
+        if ai_setup {
+            self.ai_setup = Some(self.settings.ai_options);
+        }
+        if restore_ai {
+            self.restore_ai();
         }
         if let Some(command) = context_command {
             self.command(command);

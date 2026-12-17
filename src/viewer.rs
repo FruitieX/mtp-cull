@@ -252,7 +252,7 @@ impl Default for Canvas {
 pub struct ViewImage {
     pub name: String,
     pub status_color: Color32,
-    pub status_label: &'static str,
+    pub status_label: String,
     pub key: Option<Key>,
     pub fallback: Option<Key>,
 }

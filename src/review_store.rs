@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 #[serde(default)]
 pub struct SavedReview {
     pub decisions: HashMap<String, Decision>,
+    pub scores: HashMap<String, crate::review::AiChoice>,
     pub selected: Option<String>,
     pub pinned: Option<String>,
     pub center: Option<[f32; 2]>,

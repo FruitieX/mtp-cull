@@ -193,10 +193,25 @@ impl Session {
             .flat_map(|s| s.assets.iter().map(|a| (a.key.clone(), a.decision)))
             .collect()
     }
-    pub fn restore(&mut self, decisions: &HashMap<String, Decision>) {
+    pub fn scores(&self) -> HashMap<String, AiChoice> {
+        self.shots
+            .iter()
+            .flat_map(|s| &s.assets)
+            .filter(|a| !a.key.starts_with("ephemeral-"))
+            .filter_map(|a| Some((a.key.clone(), a.ai?)))
+            .collect()
+    }
+    pub fn restore(
+        &mut self,
+        decisions: &HashMap<String, Decision>,
+        scores: &HashMap<String, AiChoice>,
+    ) {
         for asset in self.shots.iter_mut().flat_map(|s| &mut s.assets) {
             if let Some(decision) = decisions.get(&asset.key) {
                 asset.decision = *decision;
+                asset.ai = scores.get(&asset.key).copied().filter(|c| {
+                    !asset.key.starts_with("ephemeral-") && (c.manual || c.decision() == *decision)
+                });
             }
         }
     }
@@ -357,10 +372,11 @@ pub fn scan_local(root: PathBuf, raw: Option<PathBuf>, pairing: &PairingRule) ->
     })
 }
 
-/// Session-only model suggestion, scoped to the same asset as a manual choice.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A model suggestion belongs to the same asset as its review decision.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AiChoice {
     pub rating: crate::ai::Rating,
+    pub manual: bool,
     pub minimum: u8,
 }
 
@@ -391,12 +407,16 @@ impl History {
         linked: bool,
         decision: Decision,
     ) {
-        self.apply_batch(
-            session,
-            indices.iter().map(|&i| (i, (decision, None))),
-            kind,
-            linked,
-        );
+        for &index in indices {
+            if let Some(shot) = session.shots.get_mut(index) {
+                let target = shot.effective_kind(shot.review_kind(kind), linked);
+                for asset in shot.assets.iter_mut().filter(|a| a.kind == target) {
+                    let ai = asset.ai.map(|c| AiChoice { manual: true, ..c });
+                    self.update(asset, (decision, ai));
+                }
+            }
+        }
+        self.finish();
     }
     pub fn apply_batch(
         &mut self,
@@ -439,7 +459,7 @@ impl History {
             let shot = &mut session.shots[index];
             let target = shot.effective_kind(shot.review_kind(kind), linked);
             for asset in shot.assets.iter_mut().filter(|a| a.kind == target) {
-                if let Some(mut choice) = asset.ai {
+                if let Some(mut choice) = asset.ai.filter(|c| !c.manual) {
                     choice.minimum = minimum;
                     self.update(asset, (choice.decision(), Some(choice)));
                 }

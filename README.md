@@ -183,16 +183,22 @@ when no endpoint is saved. Inject `MTP_CULL_AI_KEY` from a secret manager.
 The app uses the launcher key only when the endpoint matches and no saved key exists.
 
 1. Ctrl-click shots, Shift-click a range or press Ctrl+A for all visible shots.
-   Choose **AI cull…** and check the eligible count. Only selected shots are sent.
+   Right-click a selected thumbnail, choose **AI cull…** and check the eligible
+   count in the main window. Right-clicking outside the selection targets
+   that shot alone.
 2. **Adaptive** starts with one pick per burst and allows up to two more for
    distinct moments. **Best only** caps picks at one. **Best 2–3** asks for up
    to three. **Reject only** leaves contenders for manual selection. An unusable
    burst can have zero picks. Conservative, Balanced and Strict control how
    readily the model rejects photos.
-3. Choose **Start AI pass**. The worker groups similar captures using the burst
+3. Choose **Start scan**. You can keep reviewing while the scan runs. Changing
+   the selection or media filter leaves the running scan alone. **Cancel scan**
+   in the bottom progress bar discards the scan without undoing manual edits.
+
+   The worker groups similar captures using the burst
    interval and similarity distance in Settings → Review, even when reel grouping
    is off. Without capture times it checks neighboring shots for very similar
-   colors and structure. Use **Treat selection as one burst** to compare a
+   colors and structure. Use **One burst** to compare a
    hand-picked series together regardless of timing. Ungrouped shots are
    assessed individually.
 
@@ -202,22 +208,21 @@ The app uses the launcher key only when the endpoint matches and no saved key ex
    comparison. Only the final round can award Keep. Eliminated shots without
    an explicit Reject stay unreviewed. Repeated comparisons can incur additional
    provider charges. Cancelling cannot recall an in-flight request.
-4. Review the thumbnails and drag **Minimum confidence** (initially 80%) to
-   change which suggestions qualify without another request. Scores are the
-   model's own estimates, not measured accuracy. Uncheck individual suggestions
-   to exclude them from the pass. Apply marks the checked suggestions at or
-   above the threshold and retains lower scores for adjustment. If none qualify,
-   choose **Use scores in reel**.
-5. Select any subset and drag **AI confidence** in the toolbar. Reel decisions
-   update live for selected, scored shots. Raising the threshold returns weaker
+4. On completion, the reel shows each photo’s confidence and the viewer
+   shows its suggested decision. The app marks Keep and Reject suggestions
+   at or above the last confidence threshold (initially 80%). Undo reverses
+   the completed scan in one step. The scores are model estimates.
+5. Select scored shots and drag **AI confidence** in the toolbar at any time,
+   including after reopening the session. Raising the threshold returns weaker
    suggestions to Unreviewed. Lowering it restores their proposed Keep or Reject.
-   Ctrl+Z reverses one drag, including the previous thresholds. Decision filters
-   refresh on release. A manual decision takes that shot out of slider control.
+   Model abstentions stay unreviewed. Ctrl+Z reverses one drag. Decision filters
+   refresh on release. No slider adjustment sends another request.
 
-The next pass remembers the last policy, strictness, grouping choice and
-minimum confidence, including adjustments made after applying. Changing the
-slider never sends another request. Scores last until the session closes.
-Applied decisions persist as usual.
+Manual choices, including edits during a scan, take priority. Right-click
+a selection and choose **Use AI scores** to return overridden shots to slider
+control. Scores, overrides and thresholds are saved with matching review
+records. Older sessions without scores need a scan to enable the slider.
+The next scan remembers the policy, strictness, grouping and last threshold.
 
 Only unreviewed targets with an available JPEG and no pairing conflict qualify.
 Wait for camera staging to finish to include all eligible camera shots. Normal
