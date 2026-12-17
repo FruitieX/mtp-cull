@@ -183,7 +183,8 @@ clears it. Use a trusted endpoint and HTTPS for remote connections.
    pick** to allow Keep suggestions too. Conservative targets obvious failures,
    Balanced also compares near-duplicates, and Strict asks for fewer redundant takes.
 3. **Start AI pass** sends re-encoded 1024 px JPEG previews without original
-   filenames or EXIF. Each request compares up to six shots in reel order.
+   filenames or EXIF. Each request compares up to six shots in reel order
+   and has a 900-second timeout.
    Similar shots in different batches are judged independently. Provider charges
    may apply. Cancelling discards results but cannot recall an in-flight request.
 4. Review the thumbnails and drag **Minimum confidence** (initially 80%) to
@@ -279,5 +280,12 @@ cargo fmt --all -- --check
 cargo test --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 ```
+
+To check a vision endpoint, set `MTP_CULL_TEST_ENDPOINT` and
+`MTP_CULL_TEST_MODEL`. For authenticated endpoints inject `MTP_CULL_TEST_KEY`
+through a secret manager. Run
+`cargo test --locked live_vision_pass -- --ignored --nocapture` to send six
+synthetic JPEGs in both culling modes. This checks response compatibility.
+The test prints suggestions for inspection and makes no quality assertions.
 
 `scripts/build-windows.ps1 -Test` checks and builds the SIMD version.
