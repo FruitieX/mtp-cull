@@ -2,13 +2,13 @@
   "sources": {
     "AccessKit-accesskit-Apache-2.0.txt": "https://raw.githubusercontent.com/AccessKit/accesskit/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8/LICENSE-APACHE",
     "BLAKE3-team-BLAKE3-Apache-2.0.txt": "https://raw.githubusercontent.com/BLAKE3-team/BLAKE3/3d2992d47ca48a023da9f20dd458d1dadc3ab895/LICENSE_A2",
-    "DoumanAsh-clipboard-win-BSL-1.0.txt": "https://raw.githubusercontent.com/DoumanAsh/clipboard-win/a71229f8eab05000491982a0e6b4b3e66b3e0c6c/LICENSE",
+    "DoumanAsh-clipboard-win-BSL-1.0.txt": "https://raw.githubusercontent.com/DoumanAsh/clipboard-win/f5c82a7986ab40b61fc11969cdc10a243e73c175/LICENSE",
     "cesarb-constant_time_eq-Apache-2.0.txt": "https://raw.githubusercontent.com/cesarb/constant_time_eq/7ef12b714453a666eefa98dd6bdbf44a2731d975/LICENSE-APACHE",
-    "emilk-egui-Apache-2.0.txt": "https://raw.githubusercontent.com/emilk/egui/21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67/LICENSE-APACHE",
-    "egui-fonts-OFL.txt": "https://raw.githubusercontent.com/emilk/egui/21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67/crates/epaint_default_fonts/fonts/OFL.txt",
-    "egui-fonts-UFL.txt": "https://raw.githubusercontent.com/emilk/egui/21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67/crates/epaint_default_fonts/fonts/UFL.txt",
-    "egui-fonts-Hack-Regular.txt": "https://raw.githubusercontent.com/emilk/egui/21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67/crates/epaint_default_fonts/fonts/Hack-Regular.txt",
-    "egui-fonts-emoji-icon-font-mit-license.txt": "https://raw.githubusercontent.com/emilk/egui/21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67/crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt",
+    "emilk-egui-Apache-2.0.txt": "https://raw.githubusercontent.com/emilk/egui/4c9460b644b27168d16fdadf646f4390aab2250f/LICENSE-APACHE",
+    "egui-fonts-OFL.txt": "https://raw.githubusercontent.com/emilk/egui/4c9460b644b27168d16fdadf646f4390aab2250f/crates/epaint_default_fonts/fonts/OFL.txt",
+    "egui-fonts-UFL.txt": "https://raw.githubusercontent.com/emilk/egui/4c9460b644b27168d16fdadf646f4390aab2250f/crates/epaint_default_fonts/fonts/UFL.txt",
+    "egui-fonts-Hack-Regular.txt": "https://raw.githubusercontent.com/emilk/egui/4c9460b644b27168d16fdadf646f4390aab2250f/crates/epaint_default_fonts/fonts/Hack-Regular.txt",
+    "egui-fonts-emoji-icon-font-mit-license.txt": "https://raw.githubusercontent.com/emilk/egui/4c9460b644b27168d16fdadf646f4390aab2250f/crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt",
     "aclysma-profiling-Apache-2.0.txt": "https://raw.githubusercontent.com/aclysma/profiling/8271551172eb6fa4cba47369aedd93790c623df9/LICENSE-APACHE",
     "Voultapher-self_cell-Apache-2.0.txt": "https://raw.githubusercontent.com/Voultapher/self_cell/93cb06e430e7516ac9b436029a15127782b6c2b6/LICENSE-APACHE",
     "gfx-rs-rspirv-Apache-2.0.txt": "https://raw.githubusercontent.com/gfx-rs/rspirv/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4/LICENSE",
@@ -72,7 +72,7 @@
     },
     {
       "package_name": "clipboard-win",
-      "package_version": "5.5.0",
+      "package_version": "5.5.1",
       "license": "BSL-1.0",
       "licenses": [
         {
@@ -94,7 +94,7 @@
     },
     {
       "package_name": "ecolor",
-      "package_version": "0.38.0",
+      "package_version": "0.38.1",
       "license": "Apache-2.0",
       "licenses": [
         {
@@ -105,7 +105,7 @@
     },
     {
       "package_name": "eframe",
-      "package_version": "0.38.0",
+      "package_version": "0.38.1",
       "license": "Apache-2.0",
       "licenses": [
         {
@@ -116,7 +116,7 @@
     },
     {
       "package_name": "egui",
-      "package_version": "0.38.0",
+      "package_version": "0.38.1",
       "license": "Apache-2.0",
       "licenses": [
         {
@@ -127,7 +127,7 @@
     },
     {
       "package_name": "egui-wgpu",
-      "package_version": "0.38.0",
+      "package_version": "0.38.1",
       "license": "Apache-2.0",
       "licenses": [
         {
@@ -138,7 +138,7 @@
     },
     {
       "package_name": "egui-winit",
-      "package_version": "0.38.0",
+      "package_version": "0.38.1",
       "license": "Apache-2.0",
       "licenses": [
         {
@@ -149,7 +149,7 @@
     },
     {
       "package_name": "egui_glow",
-      "package_version": "0.38.0",
+      "package_version": "0.38.1",
       "license": "Apache-2.0",
       "licenses": [
         {
@@ -160,7 +160,7 @@
     },
     {
       "package_name": "egui_system_font_provider",
-      "package_version": "0.38.0",
+      "package_version": "0.38.1",
       "license": "Apache-2.0",
       "licenses": [
         {
@@ -171,7 +171,7 @@
     },
     {
       "package_name": "emath",
-      "package_version": "0.38.0",
+      "package_version": "0.38.1",
       "license": "Apache-2.0",
       "licenses": [
         {
@@ -182,7 +182,7 @@
     },
     {
       "package_name": "epaint",
-      "package_version": "0.38.0",
+      "package_version": "0.38.1",
       "license": "Apache-2.0",
       "licenses": [
         {
@@ -193,7 +193,7 @@
     },
     {
       "package_name": "epaint_default_fonts",
-      "package_version": "0.38.0",
+      "package_version": "0.38.1",
       "license": "Apache-2.0 AND OFL-1.1 AND Ubuntu-font-1.0",
       "licenses": [
         {

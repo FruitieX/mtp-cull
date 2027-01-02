@@ -208,12 +208,12 @@ impl Run {
         if self.phase == Phase::Finished {
             let copying = self.finished?.duration_since(self.copy_started?);
             return (copying.as_secs_f64() > 0.0)
-                .then(|| self.total_bytes as f64 / copying.as_secs_f64());
+                .then_some(self.total_bytes as f64 / copying.as_secs_f64());
         }
         let (first, last) = (self.samples.front()?, self.samples.back()?);
         let seconds = last.0.duration_since(first.0).as_secs_f64();
         let bytes = last.1.saturating_sub(first.1);
-        (seconds >= 1.0 && bytes > 0).then(|| bytes as f64 / seconds)
+        (seconds >= 1.0 && bytes > 0).then_some(bytes as f64 / seconds)
     }
 
     pub fn remaining(&self) -> Option<Duration> {
